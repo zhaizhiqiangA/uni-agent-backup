@@ -97,7 +97,7 @@ class OpenAICompatibleAgentFramework(AgentFramework):
 
         assembled = self.assembler.assemble(all_trajectories)
         if self._processor is not None:
-            from verl.agent.framework.multi_modal_postprocess import apply_multi_modal_postprocess
+            from uni_agent.blackbox.framework.multi_modal_postprocess import apply_multi_modal_postprocess
 
             assembled = apply_multi_modal_postprocess(assembled, all_trajectories, self._processor)
         result = assembled.copy()

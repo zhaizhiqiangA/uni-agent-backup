@@ -11,8 +11,8 @@ import ray
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from verl.agent.framework.types import SessionHandle, Trajectory
-from verl.agent.gateway.types import GatewaySessionState, SessionPhase, TrajectoryBuffer
+from uni_agent.blackbox.framework.types import SessionHandle, Trajectory
+from uni_agent.blackbox.gateway.types import GatewaySessionState, SessionPhase, TrajectoryBuffer
 from verl.experimental.agent_loop.tool_parser import ToolParser
 from verl.utils.chat_template import apply_chat_template as _apply_chat_template, initialize_system_prompt
 from verl.utils.tokenizer import normalize_token_ids
@@ -610,11 +610,16 @@ class _GatewayActor:
     async def shutdown(self) -> None:
         if self._server_task is None:
             return
+        # Cancel the pending tasks first, then wait briefly for their callbacks.
+        for session in list(self._sessions.values()):
+            session.completed.set()
         self._server_task.cancel()
         try:
-            await self._server_task
-        except asyncio.CancelledError:
+            await asyncio.wait_for(self._server_task, timeout=3.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
             pass
+        # Let uvicorn's lifespan task drain
+        await asyncio.sleep(0)
         self._server_task = None
         self._server_port = None
         self._server_base_url = None

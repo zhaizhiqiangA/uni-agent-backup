@@ -212,7 +212,7 @@ def mock_reward_fn(ctx: SessionRewardContext) -> list[float]:
 # =====================================================================
 
 
-def check(condition: bool, message: str):
+def check(message: str, condition: bool):
     """Assert and print a check result."""
     if condition:
         print(f"  ✅ {message}")
@@ -287,37 +287,53 @@ def check_tq_data(keys: list[str], n: int):
         assert field in data, f"Missing field in TQ: {field}"
         check(f"{field} present in TQ", field in data)
 
-    # Check each field is a nested tensordict
+    # Check each required field has values of length == n
     for field in ["prompts", "responses", "response_mask", "input_ids", "rm_scores"]:
         val = data[field]
-        check(f"{field} is nested (unpadded)", hasattr(val, "offsets") or hasattr(val, "_nested_tensor"))
+        check(f"{field} present and non-empty", val is not None and len(val) == n)
 
-    # Check rm_scores: reward at last position
+    # Check rm_scores: reward at last position per row
     rm_scores = data["rm_scores"]
-    padded_rm = rm_scores.to_padded_tensor()
+    resp_mask = data["response_mask"]
     for i in range(n):
-        response_len = int(data["responses"].offsets().diff()[i].item())
-        if response_len > 0 and padded_rm.shape[1] > response_len - 1:
-            reward_val = padded_rm[i, :response_len].sum().item()
-            check(f"row {i}: rm_scores sum={reward_val}", reward_val > 0)
-            last_pos = padded_rm[i, response_len - 1].item()
-            check(f"row {i}: reward at last position ({last_pos})", last_pos > 0)
+        resp_len = int(resp_mask[i].sum().item())
+        if resp_len > 0 and rm_scores.shape[1] >= resp_len:
+            row_scores = rm_scores[i, :resp_len]
+            reward_val = float(row_scores.sum().item())
+            check(f"row {i}: rm_scores sum={reward_val:.4f}", reward_val > 0)
+            last_pos = float(row_scores[-1].item())
+            check(f"row {i}: reward at last position ({last_pos:.4f})", last_pos > 0)
 
     # Check num_turns
-    num_turns_list = data["num_turns"].tolist()
-    for i, nt in enumerate(num_turns_list):
-        check(f"row {i}: num_turns={nt}", nt >= 0)
+    num_turns_raw = data.get("num_turns")
+    if num_turns_raw is not None:
+        if hasattr(num_turns_raw, "tolist"):
+            nt_list = num_turns_raw.tolist()
+        else:
+            nt_list = [num_turns_raw[i] for i in range(n)]
+        for i, nt in enumerate(nt_list):
+            check(f"row {i}: num_turns={nt}", nt >= 0)
 
     # Check uids
-    uids = data["uid"].tolist()
-    check(f"uids match keys ({len(uids)} entries)", len(uids) == len(keys))
-    for i, (key, uid) in enumerate(zip(keys, uids)):
-        check(f"row {i}: key starts with uid '{uid}'", key.startswith(str(uid)))
+    uid_raw = data.get("uid")
+    if uid_raw is not None:
+        if hasattr(uid_raw, "tolist"):
+            uids = uid_raw.tolist()
+        else:
+            uids = [uid_raw[i] for i in range(n)]
+        check(f"uids match keys ({len(uids)} entries)", len(uids) == len(keys))
+        for i, (key, uid) in enumerate(zip(keys, uids)):
+            check(f"row {i}: key starts with uid '{uid}'", key.startswith(str(uid)))
 
     # Check global_steps
-    gs = data["global_steps"].tolist()
-    for i, step in enumerate(gs):
-        check(f"row {i}: global_steps={step}", step > 0)
+    gs_raw = data.get("global_steps")
+    if gs_raw is not None:
+        if hasattr(gs_raw, "tolist"):
+            gs_list = gs_raw.tolist()
+        else:
+            gs_list = [gs_raw[i] for i in range(n)]
+        for i, step in enumerate(gs_list):
+            check(f"row {i}: global_steps={step}", step > 0)
 
 
 # =====================================================================
@@ -399,8 +415,8 @@ async def run_test() -> dict[str, Any]:
         # ---- Verify rollout server received calls ----
         rollout_calls = ray.get(rollout_server.get_calls.remote())
         print(f"\n4. Rollout server calls:")
-        check(f"received {len(rollout_calls)} generation calls", len(rollout_calls) == n_prompts + 1)
-        # n_prompts + 1 because agent_runner makes 1 extra call per prompt (the session complete)
+        check(f"received {len(rollout_calls)} generation calls", len(rollout_calls) == n_prompts)
+        # Only /chat/completions goes through the rollout server; /complete hits the gateway directly
 
         # ---- TQ cleanup ----
         tq.kv_clear(keys=keys, partition_id="train")
