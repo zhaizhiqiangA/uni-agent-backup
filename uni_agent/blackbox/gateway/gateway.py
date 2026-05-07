@@ -483,7 +483,17 @@ class _GatewayActor:
                 }
                 return message, "tool_calls"
         response_text = self._tokenizer.decode(response_ids, skip_special_tokens=True)
-        return {"role": "assistant", "content": response_text}, stop_reason or "stop"
+        # Normalize vLLM stop_reason to OpenAI-compatible finish_reason
+        _FINISH_REASON_MAP = {
+            "completed": "stop",
+            "stop": "stop",
+            "length": "length",
+            "tool_calls": "tool_calls",
+            "abort": "stop",
+            "aborted": "stop",
+        }
+        normalized = _FINISH_REASON_MAP.get(stop_reason, "stop")
+        return {"role": "assistant", "content": response_text}, normalized
 
     async def _handle_chat_completions(self, session_id: str, payload: dict[str, Any]) -> JSONResponse:
         session = self._sessions.get(session_id)

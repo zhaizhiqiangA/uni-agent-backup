@@ -40,7 +40,7 @@ import ray
 from datasets import load_dataset
 from tensordict import TensorDict
 
-from verl.utils import tensordict_utils as tu
+from verl.utils import hf_tokenizer, tensordict_utils as tu
 from verl.utils.import_utils import load_class_from_fqn
 from verl.workers.rollout.llm_server import LLMServerManager
 
@@ -78,6 +78,7 @@ def run_inference(
     tensor_parallel_size: int = 4,
     gateway_count: int = 1,
     completion_timeout: float = 300.0,
+    output_dir: str | None = None,
 ) -> dict[str, Any]:
     """Run parallel agent inference using the blackbox framework.
 
@@ -100,6 +101,7 @@ def run_inference(
         tensor_parallel_size: TP size for the model.
         gateway_count: Number of gateway actors.
         completion_timeout: Timeout for session completion.
+        output_dir: If set, saves per-sample prompts, responses, and scores as JSONL.
 
     Returns:
         Dict with keys: "output" (TensorDict), "mean_score" (float),
@@ -125,6 +127,7 @@ def run_inference(
     # 2. Load dataset
     logger.info(f"Loading dataset from: {data_path}")
     samples = load_dataset("parquet", data_files=os.path.expanduser(data_path), split="train").to_list()
+    logger.info(samples[0]['prompt'])
     if max_samples > 0:
         samples = samples[:max_samples]
     logger.info(f"Loaded {len(samples)} samples, {n} rollout(s) each")
@@ -143,7 +146,7 @@ def run_inference(
         servers=servers,
         load_balancer_handle=llm_server_manager.global_load_balancer,
         gateway_count=gateway_count,
-        gateway_actor_kwargs={"tokenizer": None, "host": "127.0.0.1"},
+        gateway_actor_kwargs={"tokenizer": hf_tokenizer(os.path.expanduser(model_path)), "host": "127.0.0.1"},
     )
 
     # 5. Create framework
@@ -158,6 +161,9 @@ def run_inference(
 
     # 6. Build prompts and run
     prompts = _build_prompts(samples, n)
+    print(prompts)
+    print('!'*50)
+
     logger.info(f"Starting {len(prompts)} agent session(s)...")
 
     @auto_await
@@ -165,6 +171,8 @@ def run_inference(
         return await framework.generate_sequences(prompts)
 
     output = _generate()
+    print(dir(output))
+    print('!'*50)
 
     # 7. Process results
     rm_scores = output["rm_scores"]
@@ -181,7 +189,27 @@ def run_inference(
     logger.info(f"Overall Mean RM Score across {num_samples} samples: {overall_mean:.4f}")
     print(f"\n=> Overall Mean RM Score: {overall_mean:.4f}\n")
 
-    # 8. Cleanup
+    # 8. Save output if requested
+    # if output_dir:
+    #     import json as _json
+
+    #     os.makedirs(output_dir, exist_ok=True)
+    #     out_path = os.path.join(output_dir, "results.jsonl")
+    #     tokens_tensor = output.get("input_ids", output.get("tokens"))
+    #     with open(out_path, "w") as _f:
+    #         for i in range(len(prompts)):
+    #             prompt_text = str(samples[i]["prompt"])
+    #             response_ids = output["responses"][i].tolist()
+    #             response_text = str(response_ids)
+    #             record = {
+    #                 "sample_idx": i,
+    #                 "score": per_sample_scores[i] if i < len(per_sample_scores) else 0.0,
+    #                 "num_turns": int(output.get("__num_turns__", [0])[i]) if "__num_turns__" in output else 0,
+    #             }
+    #             _f.write(_json.dumps(record) + "\n")
+    #     logger.info(f"Saved results to {out_path}")
+
+    # 9. Cleanup
     asyncio.run(gateway_runtime.shutdown())
 
     return {
@@ -221,6 +249,7 @@ def _init_hydra_config(
     config.actor_rollout_ref.rollout.mode = "async"
     config.actor_rollout_ref.rollout.prompt_length = prompt_length
     config.actor_rollout_ref.rollout.response_length = response_length
+    config.actor_rollout_ref.rollout.max_model_len = prompt_length + response_length + 1024
     config.actor_rollout_ref.rollout.n = n
     config.actor_rollout_ref.rollout.tensor_model_parallel_size = tensor_parallel_size
     config.actor_rollout_ref.rollout.gpu_memory_utilization = 0.9
@@ -277,6 +306,7 @@ def main():
     parser.add_argument("--nnodes", type=int, default=1)
     parser.add_argument("--n-gpus-per-node", type=int, default=8)
     parser.add_argument("--tensor-parallel-size", "--tp", type=int, default=4)
+    parser.add_argument("--output-dir", type=str, default=None, help="Directory to save per-sample results as JSONL.")
 
     args = parser.parse_args()
 
@@ -298,6 +328,7 @@ def main():
         nnodes=args.nnodes,
         n_gpus_per_node=args.n_gpus_per_node,
         tensor_parallel_size=args.tensor_parallel_size,
+        output_dir=args.output_dir,
     )
 
 
