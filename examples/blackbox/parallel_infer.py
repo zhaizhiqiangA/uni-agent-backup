@@ -30,6 +30,7 @@ Usage as Python API:
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 from collections.abc import Awaitable, Callable
@@ -56,6 +57,47 @@ logger = logging.getLogger(__name__)
 
 
 # =====================================================================
+# Tool parser detection
+# =====================================================================
+
+
+def detect_tool_parser(model_path: str) -> str | None:
+    """Detect the appropriate tool parser name from the model's tokenizer chat template.
+
+    Inspects the ``tokenizer_config.json`` chat_template Jinja string to see
+    how the model expects tool calls to be formatted.
+    Returns a registered ``ToolParser`` name, or ``None`` if the template
+    doesn't handle ``tools``.
+    """
+    tok_config_path = os.path.join(os.path.expanduser(model_path), "tokenizer_config.json")
+    if not os.path.isfile(tok_config_path):
+        logger.warning(f"Could not find tokenizer_config.json at {tok_config_path}")
+        return None
+
+    with open(tok_config_path) as f:
+        cfg = json.load(f)
+    template = cfg.get("chat_template", "")
+
+    if "tools" not in template:
+        logger.info("Model chat template does not reference 'tools' — no tool parser needed")
+        return None
+
+    # Qwen3-Coder format: <tool_call><function=name><parameter=key>val</parameter></function></tool_call>
+    if "<function=" in template and "<parameter=" in template:
+        logger.info("Detected Qwen3-Coder tool format → tool_parser='qwen3_coder'")
+        return "qwen3_coder"
+
+    # Qwen3 base / Hermes format: <tool_call>{"name": ..., "arguments": ...}</tool_call>
+    if '\\"name\\"' in template or '"name"' in template:
+        logger.info("Detected JSON tool format → tool_parser='hermes'")
+        return "hermes"
+
+    # Fallback: unknown format
+    logger.warning(f"Could not determine tool parser for chat_template (tools section present but format unrecognized)")
+    return None
+
+
+# =====================================================================
 # Core inference function (Python API)
 # =====================================================================
 
@@ -78,7 +120,7 @@ def run_inference(
     tensor_parallel_size: int = 4,
     gateway_count: int = 1,
     completion_timeout: float = 300.0,
-    output_dir: str | None = None,
+    tool_parser: str | None = None,
 ) -> dict[str, Any]:
     """Run parallel agent inference using the blackbox framework.
 
@@ -101,7 +143,9 @@ def run_inference(
         tensor_parallel_size: TP size for the model.
         gateway_count: Number of gateway actors.
         completion_timeout: Timeout for session completion.
-        output_dir: If set, saves per-sample prompts, responses, and scores as JSONL.
+        tool_parser: Tool parser name for extracting structured tool calls from
+            model output. If ``None``, auto-detected from the model's chat
+            template. Set to ``""`` to disable tool parsing entirely.
 
     Returns:
         Dict with keys: "output" (TensorDict), "mean_score" (float),
@@ -139,14 +183,26 @@ def run_inference(
     logger.info("Initializing LLM server manager...")
     llm_server_manager = LLMServerManager.create(config=config)
 
-    # 4. Create GatewayServingRuntime
+    # 4. Detect tool parser and create GatewayServingRuntime
+    resolved_tool_parser = tool_parser
+    if resolved_tool_parser is None:
+        resolved_tool_parser = detect_tool_parser(model_path)
+    logger.info(f"Using tool_parser={resolved_tool_parser!r}")
+
     servers = list(zip(llm_server_manager.server_addresses, llm_server_manager.server_handles, strict=True))
     logger.info(f"Setting up gateway ({gateway_count} actor(s)) for {len(servers)} server(s)...")
+    gateway_actor_kwargs = {
+        "tokenizer": hf_tokenizer(os.path.expanduser(model_path)),
+        "host": "127.0.0.1",
+        "base_sampling_params": {"temperature": temperature, "top_p": top_p},
+    }
+    if resolved_tool_parser:
+        gateway_actor_kwargs["tool_parser_name"] = resolved_tool_parser
     gateway_runtime = GatewayServingRuntime(
         servers=servers,
         load_balancer_handle=llm_server_manager.global_load_balancer,
         gateway_count=gateway_count,
-        gateway_actor_kwargs={"tokenizer": hf_tokenizer(os.path.expanduser(model_path)), "host": "127.0.0.1"},
+        gateway_actor_kwargs=gateway_actor_kwargs,
     )
 
     # 5. Create framework
@@ -161,8 +217,6 @@ def run_inference(
 
     # 6. Build prompts and run
     prompts = _build_prompts(samples, n)
-    print(prompts)
-    print('!'*50)
 
     logger.info(f"Starting {len(prompts)} agent session(s)...")
 
@@ -171,8 +225,6 @@ def run_inference(
         return await framework.generate_sequences(prompts)
 
     output = _generate()
-    print(dir(output))
-    print('!'*50)
 
     # 7. Process results
     rm_scores = output["rm_scores"]
@@ -189,27 +241,7 @@ def run_inference(
     logger.info(f"Overall Mean RM Score across {num_samples} samples: {overall_mean:.4f}")
     print(f"\n=> Overall Mean RM Score: {overall_mean:.4f}\n")
 
-    # 8. Save output if requested
-    # if output_dir:
-    #     import json as _json
-
-    #     os.makedirs(output_dir, exist_ok=True)
-    #     out_path = os.path.join(output_dir, "results.jsonl")
-    #     tokens_tensor = output.get("input_ids", output.get("tokens"))
-    #     with open(out_path, "w") as _f:
-    #         for i in range(len(prompts)):
-    #             prompt_text = str(samples[i]["prompt"])
-    #             response_ids = output["responses"][i].tolist()
-    #             response_text = str(response_ids)
-    #             record = {
-    #                 "sample_idx": i,
-    #                 "score": per_sample_scores[i] if i < len(per_sample_scores) else 0.0,
-    #                 "num_turns": int(output.get("__num_turns__", [0])[i]) if "__num_turns__" in output else 0,
-    #             }
-    #             _f.write(_json.dumps(record) + "\n")
-    #     logger.info(f"Saved results to {out_path}")
-
-    # 9. Cleanup
+    # 8. Cleanup
     asyncio.run(gateway_runtime.shutdown())
 
     return {
@@ -306,7 +338,12 @@ def main():
     parser.add_argument("--nnodes", type=int, default=1)
     parser.add_argument("--n-gpus-per-node", type=int, default=8)
     parser.add_argument("--tensor-parallel-size", "--tp", type=int, default=4)
-    parser.add_argument("--output-dir", type=str, default=None, help="Directory to save per-sample results as JSONL.")
+    parser.add_argument(
+        "--tool-parser",
+        type=str,
+        default=None,
+        help="Tool parser name (hermes, qwen3_coder, gpt-oss). Auto-detected from chat template if omitted.",
+    )
 
     args = parser.parse_args()
 
@@ -328,7 +365,7 @@ def main():
         nnodes=args.nnodes,
         n_gpus_per_node=args.n_gpus_per_node,
         tensor_parallel_size=args.tensor_parallel_size,
-        output_dir=args.output_dir,
+        tool_parser=args.tool_parser,
     )
 
 

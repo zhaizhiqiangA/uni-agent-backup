@@ -59,7 +59,7 @@ async def agent_runner(*, raw_prompt, session, sample_index: int) -> dict[str, A
         instance_template=_DEFAULT_INSTANCE_TEMPLATE,
         step_limit=int(os.environ.get("MSWEA_STEP_LIMIT", "50")),
         cost_limit=0.0,  # 0 = no limit
-        output_path=None,
+        output_path=None,   # save outputs to a json file for debugging
     )
 
     try:
