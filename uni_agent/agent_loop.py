@@ -1,11 +1,12 @@
 import asyncio
 import json
+import os
 import pickle
 import uuid
 from pathlib import Path
 from typing import Any
 
-import yaml
+from omegaconf import OmegaConf
 
 from uni_agent.async_logging import add_file_handler, get_logger
 from uni_agent.interaction import (
@@ -37,9 +38,13 @@ class UniAgentLoop(AgentLoopBase):
         self.logger = get_logger("agent-loop", run_id=self.run_id)
         # init chat model, tools manager and environment
         self.chat_model = self._init_chat_model(config_dict["model"])
-        self.tools_manager = self._init_tools_manager(config_dict["tools"])
+        self.tools_manager = self._init_tools_manager(
+            tools_config_list=config_dict["tools"],
+            parser=config_dict.get("tool_parser", "qwen3_coder"),
+        )
         self.env = self._init_env(config_dict["env"])
-        self.output_dir = Path(config_dict["log_dir"]) / self.run_id
+        log_dir = os.path.expandvars(os.path.expanduser(config_dict["log_dir"]))
+        self.output_dir = Path(log_dir) / self.run_id
         self.interaction = AgentInteraction(
             run_id=self.run_id,
             env=self.env,
@@ -117,7 +122,9 @@ class UniAgentLoop(AgentLoopBase):
         agent_loop_config_path = self.config.actor_rollout_ref.rollout.agent.agent_loop_config_path
         assert agent_loop_config_path is not None, "agent_loop_config_path is None"
         resolved_path = resolve_config_path(agent_loop_config_path)
-        config_dict = yaml.safe_load(Path(resolved_path).read_text())[0]
+        config = OmegaConf.load(resolved_path)
+        OmegaConf.resolve(config)
+        config_dict = OmegaConf.to_container(config, resolve=True)[0]
         # model config
         rollout_config = self.config.actor_rollout_ref.rollout
         max_model_len = (
@@ -132,11 +139,12 @@ class UniAgentLoop(AgentLoopBase):
             "sampling_params": sampling_params,
         }
         config_dict["model"] = model_config
-        # env config (set sample-wise image)
-        image_name = kwargs["tools_kwargs"]["env"]["image"]
-        post_setup_cmd = kwargs["tools_kwargs"]["env"].get("post_setup_cmd", None)
-        config_dict["env"]["deployment"]["image"] = image_name
-        config_dict["env"]["post_setup_cmd"] = post_setup_cmd
+        # env config (optionally override sample-wise image / post_setup_cmd)
+        env_kwargs = kwargs.get("tools_kwargs", {}).get("env") or {}
+        if "image" in env_kwargs:
+            config_dict["env"]["deployment"]["image"] = env_kwargs["image"]
+        if "post_setup_cmd" in env_kwargs:
+            config_dict["env"]["post_setup_cmd"] = env_kwargs["post_setup_cmd"]
         # reward module
         reward_config = config_dict.get("reward", {})
         reward_config.update(kwargs["tools_kwargs"].get("reward", {}))
@@ -147,8 +155,8 @@ class UniAgentLoop(AgentLoopBase):
         chat_model = AgentChatModel(**config_dict)
         return chat_model
 
-    def _init_tools_manager(self, tools_config_list: list[dict]) -> ToolsManager:
-        tools_manager_config = ToolsManagerConfig(**{"tools": tools_config_list})
+    def _init_tools_manager(self, tools_config_list: list[dict], parser: str = "qwen3_coder") -> ToolsManager:
+        tools_manager_config = ToolsManagerConfig(tools=tools_config_list, parser=parser)
         return ToolsManager(tools_manager_config=tools_manager_config)
 
     def _init_env(self, config_dict: dict) -> AgentEnv:
@@ -205,18 +213,16 @@ class UniAgentLoop(AgentLoopBase):
         if routed_experts is not None:
             routed_experts = routed_experts[: len(prompt_ids) + len(response_ids)]
 
+        multi_modal_data = {}
         return AgentLoopOutput(
             prompt_ids=prompt_ids,
             response_ids=response_ids,
             response_mask=response_mask,
             response_logprobs=response_logprobs,
             routed_experts=routed_experts,
+            multi_modal_data=multi_modal_data,
             reward_score=reward_score,
             num_turns=num_turns,
             metrics=metrics,
             extra_fields=extra_fields,
         )
-
-
-# Backward-compatible alias for existing configs/imports.
-AgentLoop = UniAgentLoop

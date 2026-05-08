@@ -144,21 +144,76 @@ class XMLToolParser:
         tool_call = OpenAIFunctionToolCall(id=str(uuid.uuid4()), type="function", function=function_call)
         return tool_call
 
-    def _get_function_calls(self, model_output: str) -> list[str]:
-        # Find all tool calls
+    def _parse_json_function_call(
+        self, tool_call_str: str, tools: list[OpenAIFunctionToolSchema]
+    ) -> OpenAIFunctionToolCall:
+        try:
+            tool_call_data = json.loads(tool_call_str.strip())
+        except json.JSONDecodeError as exc:
+            raise FunctionCallFormatError("Invalid function call format: tool call is not valid JSON.") from exc
+
+        if not isinstance(tool_call_data, dict):
+            raise FunctionCallFormatError("Invalid function call format: JSON tool call must be an object.")
+
+        function_data = tool_call_data.get("function")
+        if isinstance(function_data, dict):
+            function_name = function_data.get("name")
+            arguments = function_data.get("arguments", {})
+        else:
+            function_name = tool_call_data.get("name")
+            arguments = tool_call_data.get("arguments", {})
+
+        if not isinstance(function_name, str) or not function_name:
+            raise FunctionCallFormatError("Invalid function call format: Cannot find function name.")
+
+        param_config = self._get_arguments_config(function_name, tools)
+
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError as exc:
+                raise FunctionCallFormatError(
+                    f"Invalid action: arguments for function '{function_name}' are not valid JSON."
+                ) from exc
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise FunctionCallFormatError(
+                f"Invalid action: arguments for function '{function_name}' must be a JSON object."
+            )
+
+        param_dict = {}
+        for param_name, param_value in arguments.items():
+            if param_name not in param_config and param_config != {}:
+                raise FunctionCallFormatError(
+                    f"Invalid action: parameter '{param_name}' is not defined "
+                    f"in the parameters for function '{function_name}'.\n"
+                    f"Allowed parameters for function '{function_name}': {list(param_config.keys())}."
+                )
+            if isinstance(param_value, str):
+                param_value = self._convert_param_value(param_value, param_name, param_config, function_name)
+            param_dict[param_name] = param_value
+
+        function_call = OpenAIFunctionCallSchema(name=function_name, arguments=param_dict)
+        tool_call = OpenAIFunctionToolCall(
+            id=tool_call_data.get("id", str(uuid.uuid4())),
+            type=tool_call_data.get("type", "function"),
+            function=function_call,
+        )
+        return tool_call
+
+    def _get_raw_tool_calls(self, model_output: str) -> list[str]:
         matched_ranges = self.tool_call_regex.findall(model_output)
         raw_tool_calls = [match[0] if match[0] else match[1] for match in matched_ranges]
-
-        # Back-off strategy if no tool_call tags found
-        if len(raw_tool_calls) == 0:
+        if not raw_tool_calls:
             raise FunctionCallFormatError("No function call found in the response.")
+        return raw_tool_calls
 
+    def _get_xml_function_calls(self, raw_tool_calls: list[str]) -> list[str]:
         raw_function_calls = []
         for tool_call in raw_tool_calls:
             raw_function_calls.extend(self.tool_call_function_regex.findall(tool_call))
-
-        function_calls = [match[0] if match[0] else match[1] for match in raw_function_calls]
-        return function_calls
+        return [match[0] if match[0] else match[1] for match in raw_function_calls]
 
     def extract_tool_calls(
         self, model_output: str, tools: list[OpenAIFunctionToolSchema]
@@ -166,14 +221,123 @@ class XMLToolParser:
         if self.tool_call_start_token not in model_output:
             raise FunctionCallFormatError("No function call found in the response.")
 
-        function_calls = self._get_function_calls(model_output)
-        if len(function_calls) == 0:
-            raise FunctionCallFormatError("No function call found in the response.")
-        tool_calls = [self._parse_xml_function_call(function_call_str, tools) for function_call_str in function_calls]
+        raw_tool_calls = self._get_raw_tool_calls(model_output)
+        xml_function_calls = self._get_xml_function_calls(raw_tool_calls)
 
-        # Extract content before tool calls
+        if xml_function_calls:
+            tool_calls = [
+                self._parse_xml_function_call(fc, tools)
+                for fc in xml_function_calls
+            ]
+        else:
+            tool_calls = [
+                self._parse_json_function_call(tc, tools)
+                for tc in raw_tool_calls
+            ]
+
         content_index = model_output.find(self.tool_call_start_token)
         content_index = content_index if content_index >= 0 else model_output.find(self.tool_call_prefix)
         content = model_output[:content_index]
 
         return content, tool_calls
+
+
+class HermesToolParser:
+    """Parser for the Hermes JSON tool-call format.
+    Expected format::
+        <tool_call>
+        {"name": "<function-name>", "arguments": {...}}
+        </tool_call>
+    """
+
+    _FORMAT_HINT = (
+        'Expected format:\n<tool_call>\n{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>'
+    )
+
+    def __init__(self):
+        self.tool_call_start_token: str = "<tool_call>"
+        self.tool_call_end_token: str = "</tool_call>"
+        self.tool_call_regex = regex.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", regex.DOTALL)
+
+    def extract_tool_calls(
+        self, model_output: str, tools: list[OpenAIFunctionToolSchema]
+    ) -> tuple[str, list[OpenAIFunctionToolCall]]:
+        if self.tool_call_start_token not in model_output:
+            raise FunctionCallFormatError(f"No function call found in the response. {self._FORMAT_HINT}")
+        if self.tool_call_end_token not in model_output:
+            raise FunctionCallFormatError(
+                f"Unclosed tool call: missing {self.tool_call_end_token}. {self._FORMAT_HINT}"
+            )
+
+        matches = self.tool_call_regex.findall(model_output)
+        if not matches:
+            raise FunctionCallFormatError(f"No function call found in the response. {self._FORMAT_HINT}")
+
+        valid_names = {tool.function.name for tool in tools if tool.type == "function"}
+
+        tool_calls: list[OpenAIFunctionToolCall] = []
+        for raw in matches:
+            tool_calls.append(self._parse_single(raw, valid_names))
+
+        content_index = model_output.find(self.tool_call_start_token)
+        return model_output[:content_index], tool_calls
+
+    def _parse_single(self, raw: str, valid_names: set[str]) -> OpenAIFunctionToolCall:
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise FunctionCallFormatError(
+                f"Invalid tool_call JSON: {e.msg} (line {e.lineno} column {e.colno}). {self._FORMAT_HINT}"
+            ) from None
+
+        if not isinstance(obj, dict):
+            raise FunctionCallFormatError(
+                f"Invalid tool_call: expected a JSON object, got {type(obj).__name__}. {self._FORMAT_HINT}"
+            )
+        if "name" not in obj:
+            raise FunctionCallFormatError(f"Invalid tool_call: missing 'name' field. {self._FORMAT_HINT}")
+
+        name = obj["name"]
+        if not isinstance(name, str):
+            raise FunctionCallFormatError(
+                f"Invalid tool_call: 'name' must be a string, got {type(name).__name__}."
+            )
+        if name not in valid_names:
+            raise FunctionCallFormatError(
+                f"Invalid action: function '{name}' is not defined in the tools list.\n"
+                f"Allowed functions should be one of: {sorted(valid_names)}."
+            )
+
+        arguments: Any = obj.get("arguments", {})
+        if arguments is None:
+            arguments = {}
+        if isinstance(arguments, str):
+            # Some models double-encode arguments as a JSON string; accept that.
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError as e:
+                raise FunctionCallFormatError(
+                    f"Invalid arguments JSON for '{name}': {e.msg} (line {e.lineno} column {e.colno})."
+                ) from None
+        if not isinstance(arguments, dict):
+            raise FunctionCallFormatError(
+                f"Invalid arguments for '{name}': expected a JSON object, got {type(arguments).__name__}."
+            )
+
+        function_call = OpenAIFunctionCallSchema(name=name, arguments=arguments)
+        return OpenAIFunctionToolCall(id=str(uuid.uuid4()), type="function", function=function_call)
+
+
+_PARSER_REGISTRY: dict[str, type] = {
+    "qwen3_coder": XMLToolParser,
+    "hermes": HermesToolParser,
+}
+
+
+def get_tool_parser(name: str):
+    """Instantiate a tool-call parser by registered name."""
+    if name not in _PARSER_REGISTRY:
+        raise ValueError(
+            f"Unknown tool parser: {name!r}. Available parsers: {sorted(_PARSER_REGISTRY.keys())}."
+        )
+    return _PARSER_REGISTRY[name]()

@@ -187,6 +187,7 @@ class VefaasDeployment(AbstractDeployment):
             extra_params={"faasInstanceName": self._sandbox_id},
             auth_token=token,
             timeout=self._config.timeout,
+            proxy=self._config.proxy,
         )
         self._runtime = RemoteRuntime.from_config(runtime_config, run_id=self.run_id)
 
@@ -202,6 +203,11 @@ class VefaasDeployment(AbstractDeployment):
 
         # Upload file to container
         await self._runtime.upload(UploadRequest(source_path=str(src), target_path=str(tgt)))
+
+    @property
+    def tool_install_dir(self) -> Path:
+        """Directory inside the VEFAAS sandbox where tool scripts are installed."""
+        return Path("/usr/local/bin")
 
     async def stop(self):
         # Prevent duplicate stops
