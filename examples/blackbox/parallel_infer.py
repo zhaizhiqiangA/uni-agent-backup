@@ -43,6 +43,7 @@ from tensordict import TensorDict
 
 from verl.utils import hf_tokenizer, tensordict_utils as tu
 from verl.utils.import_utils import load_class_from_fqn
+from verl.utils.transferqueue_utils import tq as _tq_mock
 from verl.workers.rollout.llm_server import LLMServerManager
 
 from uni_agent.blackbox.framework import OpenAICompatibleAgentFramework
@@ -189,6 +190,7 @@ def run_inference(
         resolved_tool_parser = detect_tool_parser(model_path)
     logger.info(f"Using tool_parser={resolved_tool_parser!r}")
 
+    llm_client = llm_server_manager.get_client()
     servers = list(zip(llm_server_manager.server_addresses, llm_server_manager.server_handles, strict=True))
     logger.info(f"Setting up gateway ({gateway_count} actor(s)) for {len(servers)} server(s)...")
     gateway_actor_kwargs = {
@@ -199,8 +201,7 @@ def run_inference(
     if resolved_tool_parser:
         gateway_actor_kwargs["tool_parser_name"] = resolved_tool_parser
     gateway_runtime = GatewayServingRuntime(
-        servers=servers,
-        load_balancer_handle=llm_server_manager.global_load_balancer,
+        llm_client=llm_client,
         gateway_count=gateway_count,
         gateway_actor_kwargs=gateway_actor_kwargs,
     )
@@ -220,24 +221,58 @@ def run_inference(
 
     logger.info(f"Starting {len(prompts)} agent session(s)...")
 
+    # Patch the mock TransferQueue with an in-memory store so trajectories
+    # emitted by the framework's generate_sequences() are captured locally.
+    _tq_store: dict[str, Any] = {}
+
+    async def _dummy_kv_put(key, partition_id=None, tag=None, **kwargs):
+        _tq_store[key] = tag
+
+    async def _dummy_kv_batch_put(keys=None, fields=None, tags=None, partition_id=None, **kwargs):
+        for i, key in enumerate(keys):
+            _tq_store[key] = {"fields": fields, "tag": tags[i] if tags else None}
+
+    _tq_mock.async_kv_put = _dummy_kv_put
+    _tq_mock.async_kv_batch_put = _dummy_kv_batch_put
+
     @auto_await
     async def _generate():
-        return await framework.generate_sequences(prompts)
+        stats = await framework.generate_sequences(
+            prompts,
+            global_steps=0,
+            partition_id="inference",
+            num_sessions=n,
+        )
+        return stats
 
     output = _generate()
 
-    # 7. Process results
-    rm_scores = output["rm_scores"]
-    score_per_row = rm_scores.sum(dim=-1).tolist()
+    # 7. Extract reward scores from the in-memory TQ store.
+    # Each trajectory's rm_scores is a zero-filled tensor with the reward
+    # score placed at the last position (see _trajectory_to_tq_field_and_tag).
+    per_sample_scores = [0.0] * len(samples)
+    sample_trajectory_counts = [0] * len(samples)
+    for key, value in _tq_store.items():
+        if not isinstance(value, dict) or "fields" not in value:
+            continue
+        fields = value["fields"]
+        # _list_of_tq_fields_to_tensordict stores each _trajectory_to_tq_field
+        # as an entry in a TensorDict keyed by "fields".
+        rm_scores = fields.get("rm_scores", None)
+        if rm_scores is None:
+            continue
+        # Each key is formatted as "{uid}_{session_id}_{index}" — extract sample index
+        sample_idx = int(key.split("_")[1])
+        score = float(rm_scores.sum(dim=-1).item())
+        per_sample_scores[sample_idx] += score
+        sample_trajectory_counts[sample_idx] += 1
 
     num_samples = len(samples)
-    per_sample_scores = []
     for i in range(num_samples):
-        start = i * n
-        group = score_per_row[start : start + n]
-        per_sample_scores.append(float(np.mean(group)))
+        if sample_trajectory_counts[i] > 0:
+            per_sample_scores[i] /= sample_trajectory_counts[i]
 
-    overall_mean = float(np.mean(per_sample_scores))
+    overall_mean = float(np.mean(per_sample_scores)) if per_sample_scores else 0.0
     logger.info(f"Overall Mean RM Score across {num_samples} samples: {overall_mean:.4f}")
     print(f"\n=> Overall Mean RM Score: {overall_mean:.4f}\n")
 
@@ -245,7 +280,7 @@ def run_inference(
     asyncio.run(gateway_runtime.shutdown())
 
     return {
-        "output": output,
+        "stats": output,
         "mean_score": overall_mean,
         "per_sample_scores": per_sample_scores,
     }
