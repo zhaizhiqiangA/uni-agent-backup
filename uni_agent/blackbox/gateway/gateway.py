@@ -483,88 +483,89 @@ class _GatewayActor:
                 }
                 return message, "tool_calls"
         response_text = self._tokenizer.decode(response_ids, skip_special_tokens=True)
-        # Normalize vLLM stop_reason to OpenAI-compatible finish_reason
-        _FINISH_REASON_MAP = {
-            "completed": "stop",
-            "stop": "stop",
-            "length": "length",
-            "tool_calls": "tool_calls",
-            "abort": "stop",
-            "aborted": "stop",
-        }
-        normalized = _FINISH_REASON_MAP.get(stop_reason, "stop")
-        return {"role": "assistant", "content": response_text}, normalized
+        return {"role": "assistant", "content": response_text}, stop_reason or "stop"
 
     async def _handle_chat_completions(self, session_id: str, payload: dict[str, Any]) -> JSONResponse:
         session = self._sessions.get(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail=f"Unknown session_id: {session_id}")
 
-        async with session.request_lock:
+        try:
+            request_context = _normalize_request_context(payload)
+        except MalformedRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        async with session.generation_lock:
             if session.phase != SessionPhase.ACTIVE:
                 raise HTTPException(status_code=409, detail=f"Session {session_id} is {session.phase.value.lower()}")
 
-            self._touch_session(session)
-            try:
-                request_context = _normalize_request_context(payload)
-            except MalformedRequestError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-            messages = request_context["messages"]
-            tools = request_context["tools"]
-            next_trajectory_id = session.next_trajectory_id
-            materialized_trajectory = None
-            image_data = None
-            video_data = None
-
-            if session.active_trajectory is None:
-                image_data, video_data = await self._extract_multi_modal_data(messages)
-                active_trajectory = TrajectoryBuffer(
-                    prompt_ids=self._encode_full(messages, tools=tools, image_data=image_data, video_data=video_data)
-                )
-            elif _is_request_context_prefix(session=session, messages=messages, tools=tools):
-                active_trajectory = _copy_trajectory_buffer(session.active_trajectory)
-                image_data = list(session.image_data) if session.image_data is not None else None
-                video_data = list(session.video_data) if session.video_data is not None else None
-                incremental_messages = messages[len(session.message_history) :]
-                if incremental_messages:
-                    new_image_data, new_video_data = await self._extract_multi_modal_data(incremental_messages)
-                    if new_image_data:
-                        if image_data is None:
-                            image_data = []
-                        image_data.extend(new_image_data)
-                    if new_video_data:
-                        if video_data is None:
-                            video_data = []
-                        video_data.extend(new_video_data)
-                    incremental_ids = self._encode_incremental(
-                        incremental_messages,
-                        image_data=new_image_data,
-                        video_data=new_video_data,
+            async with session.request_lock:
+                if session.phase != SessionPhase.ACTIVE:
+                    raise HTTPException(
+                        status_code=409, detail=f"Session {session_id} is {session.phase.value.lower()}"
                     )
-                    active_trajectory.response_ids.extend(incremental_ids)
-                    active_trajectory.response_mask.extend([0] * len(incremental_ids))
-                    if active_trajectory.response_logprobs:
-                        active_trajectory.response_logprobs.extend([0.0] * len(incremental_ids))
-            else:
-                materialized_trajectory = self._build_materialized_trajectory(
-                    session=session,
-                    active=session.active_trajectory,
-                    trajectory_id=next_trajectory_id,
-                )
-                next_trajectory_id += 1
-                image_data, video_data = await self._extract_multi_modal_data(messages)
-                active_trajectory = TrajectoryBuffer(
-                    prompt_ids=self._encode_full(messages, tools=tools, image_data=image_data, video_data=video_data)
+
+                self._touch_session(session)
+                messages = request_context["messages"]
+                tools = request_context["tools"]
+                next_trajectory_id = session.next_trajectory_id
+                materialized_trajectory = None
+                image_data = None
+                video_data = None
+
+                if session.active_trajectory is None:
+                    image_data, video_data = await self._extract_multi_modal_data(messages)
+                    active_trajectory = TrajectoryBuffer(
+                        prompt_ids=self._encode_full(
+                            messages, tools=tools, image_data=image_data, video_data=video_data
+                        )
+                    )
+                elif _is_request_context_prefix(session=session, messages=messages, tools=tools):
+                    active_trajectory = _copy_trajectory_buffer(session.active_trajectory)
+                    image_data = list(session.image_data) if session.image_data is not None else None
+                    video_data = list(session.video_data) if session.video_data is not None else None
+                    incremental_messages = messages[len(session.message_history) :]
+                    if incremental_messages:
+                        new_image_data, new_video_data = await self._extract_multi_modal_data(incremental_messages)
+                        if new_image_data:
+                            if image_data is None:
+                                image_data = []
+                            image_data.extend(new_image_data)
+                        if new_video_data:
+                            if video_data is None:
+                                video_data = []
+                            video_data.extend(new_video_data)
+                        incremental_ids = self._encode_incremental(
+                            incremental_messages,
+                            image_data=new_image_data,
+                            video_data=new_video_data,
+                        )
+                        active_trajectory.response_ids.extend(incremental_ids)
+                        active_trajectory.response_mask.extend([0] * len(incremental_ids))
+                        if active_trajectory.response_logprobs:
+                            active_trajectory.response_logprobs.extend([0.0] * len(incremental_ids))
+                else:
+                    materialized_trajectory = self._build_materialized_trajectory(
+                        session=session,
+                        active=session.active_trajectory,
+                        trajectory_id=next_trajectory_id,
+                    )
+                    next_trajectory_id += 1
+                    image_data, video_data = await self._extract_multi_modal_data(messages)
+                    active_trajectory = TrajectoryBuffer(
+                        prompt_ids=self._encode_full(
+                            messages, tools=tools, image_data=image_data, video_data=video_data
+                        )
+                    )
+
+                # TODO: prompt_ids for generate requests are different from those in trajectories, shall we use different variable names?
+                generation_context_ids = active_trajectory.prompt_ids + active_trajectory.response_ids
+                sampling_params = _build_sampling_params(
+                    payload,
+                    base_sampling_params=self._base_sampling_params,
+                    allowed_request_sampling_param_keys=self._allowed_request_sampling_param_keys,
                 )
 
-            # TODO: prompt_ids for generate requests are different from those in trajectories, shall we use different variable names?
-            generation_context_ids = active_trajectory.prompt_ids + active_trajectory.response_ids
-            sampling_params = _build_sampling_params(
-                payload,
-                base_sampling_params=self._base_sampling_params,
-                allowed_request_sampling_param_keys=self._allowed_request_sampling_param_keys,
-            )
             output = await self._backend.generate(
                 request_id=session_id,
                 prompt_ids=generation_context_ids,
@@ -582,34 +583,40 @@ class _GatewayActor:
             assistant_msg, finish_reason = await self._decode_response(
                 response_ids, tools=tools, stop_reason=output.stop_reason,
             )
-            if materialized_trajectory is not None:
-                session.trajectories.append(materialized_trajectory)
-            session.next_trajectory_id = next_trajectory_id
-            session.active_trajectory = active_trajectory
-            session.image_data = list(image_data) if image_data is not None else None
-            session.video_data = list(video_data) if video_data is not None else None
-            session.message_history = messages + [assistant_msg]
-            session.request_tools = tools
-            self._touch_session(session)
+            async with session.request_lock:
+                if session.phase != SessionPhase.ACTIVE:
+                    raise HTTPException(
+                        status_code=409, detail=f"Session {session_id} is {session.phase.value.lower()}"
+                    )
 
-            return JSONResponse(
-                {
-                    "id": f"chatcmpl-{uuid4().hex}",
-                    "object": "chat.completion",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": assistant_msg,
-                            "finish_reason": finish_reason,
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": len(generation_context_ids),
-                        "completion_tokens": len(response_ids),
-                        "total_tokens": len(generation_context_ids) + len(response_ids),
-                    },
-                }
-            )
+                if materialized_trajectory is not None:
+                    session.trajectories.append(materialized_trajectory)
+                session.next_trajectory_id = next_trajectory_id
+                session.active_trajectory = active_trajectory
+                session.image_data = list(image_data) if image_data is not None else None
+                session.video_data = list(video_data) if video_data is not None else None
+                session.message_history = messages + [assistant_msg]
+                session.request_tools = tools
+                self._touch_session(session)
+
+                return JSONResponse(
+                    {
+                        "id": f"chatcmpl-{uuid4().hex}",
+                        "object": "chat.completion",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": assistant_msg,
+                                "finish_reason": finish_reason,
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": len(generation_context_ids),
+                            "completion_tokens": len(response_ids),
+                            "total_tokens": len(generation_context_ids) + len(response_ids),
+                        },
+                    }
+                )
 
     async def start(self) -> None:
         if self._server_task is not None:
