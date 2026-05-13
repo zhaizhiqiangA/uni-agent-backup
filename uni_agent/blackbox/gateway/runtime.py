@@ -39,8 +39,8 @@ class GatewayServingRuntime:
         gateway_count: int,
         gateway_actor_kwargs: dict[str, Any] | None = None,
     ) -> None:
-        from verl.agent.gateway.gateway import GatewayActor
-        from verl.agent.gateway.manager import GatewayManager
+        from uni_agent.blackbox.gateway.gateway import GatewayActor
+        from uni_agent.blackbox.gateway.manager import GatewayManager
 
         gateway_actor_kwargs = dict(gateway_actor_kwargs or {})
         if "backend" not in gateway_actor_kwargs:

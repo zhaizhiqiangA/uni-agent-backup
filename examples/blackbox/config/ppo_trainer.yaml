@@ -1,0 +1,38 @@
+# Blackbox PPO trainer config.
+# Extends verl's default PPO trainer config with blackbox agent framework settings.
+defaults:
+  - model_engine: dp
+  - actor@actor_rollout_ref.actor: ${model_engine}_actor
+  - data@data: legacy_data
+  - ref@actor_rollout_ref.ref: ${model_engine}_ref
+  - rollout@actor_rollout_ref.rollout: rollout
+  - model@actor_rollout_ref.model: hf_model
+  - critic@critic: ${model_engine}_critic
+  - model@critic.model: hf_model
+  - reward@reward: reward
+  - algorithm@algorithm.rollout_correction: rollout_correction
+  - _self_
+
+# Resolve defaults from verl's config directory
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+actor_rollout_ref:
+  rollout:
+    agent:
+      # Number of Ray actor workers for agent loop parallelism
+      num_workers: 8
+      # Number of gateway actors for intercepting LLM calls
+      gateway_count: 1
+
+# Blackbox agent configuration
+agent:
+  # Fully qualified name of the agent runner function
+  # Signature: async def agent_runner(*, raw_prompt, session: SessionHandle, sample_index: int) -> Any
+  agent_runner:
+    fqn: null
+  # Fully qualified name of the reward function
+  # Signature: def reward_fn(ctx: SessionRewardContext) -> list[float]
+  reward_fn:
+    fqn: null
