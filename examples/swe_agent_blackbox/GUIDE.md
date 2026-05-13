@@ -1,0 +1,289 @@
+# Blackbox SWE-Agent Recipe — 执行指南
+
+> 版本：v1.0 | 最后更新：2025-05-13
+
+---
+
+## 1. 环境准备
+
+### 1.1 基础环境
+
+```bash
+# Python >= 3.10
+python --version
+
+# CUDA (需与模型推理引擎匹配)
+nvidia-smi
+```
+
+### 1.2 安装依赖
+
+```bash
+# uni-agent（本仓库）
+cd /path/to/uni-agent
+pip install -e .
+
+# verl 训练框架
+pip install verl
+
+# SWE-bench 评估依赖
+pip install swebench
+
+# R2E-Gym 评估依赖
+pip install r2egym
+
+# 沙箱执行服务
+pip install swerex
+
+# Docker（AgentEnv 默认使用 Docker 容器）
+docker --version
+```
+
+### 1.3 Docker 镜像
+
+SWE-bench/R2E-Gym 评估需要预构建的 Docker 镜像，镜像中包含目标仓库的 conda 环境和依赖。
+具体镜像名称由数据集中的 `env_image` 字段指定，或由 `swebench` 的 harness 自动拉取。
+
+---
+
+## 2. 模型权重准备
+
+### 2.1 推荐模型
+
+| 模型 | 路径示例 | 说明 |
+|------|----------|------|
+| Qwen3-Coder-30B-A3B-Instruct | `~/models/Qwen3-Coder-30B-A3B-Instruct` | 主力模型，支持工具调用 |
+| Qwen3-Coder-Plus | `~/models/Qwen3-Coder-Plus` | 备选 |
+
+### 2.2 权重下载
+
+```bash
+# 示例：通过 huggingface-cli 下载
+huggingface-cli download Qwen/Qwen3-Coder-30B-A3B-Instruct \
+    --local-dir ~/models/Qwen3-Coder-30B-A3B-Instruct
+```
+
+### 2.3 模型要求
+
+- 支持 **function calling / tool use**（chat_template 中包含 tools 相关逻辑）
+- uni-agent 会自动从 `tokenizer_config.json` 的 `chat_template` 检测工具调用格式
+  - `<function=` + `<parameter=` → `qwen3_coder` 解析器
+  - `"name"` JSON 格式 → `hermes` 解析器
+
+---
+
+## 3. 数据集准备
+
+### 3.1 数据集格式
+
+数据集为 Parquet 格式，每行一个样本，需包含以下字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `prompt` | `str` 或 `list[dict]` | 任务描述（用户消息） |
+| `data_source` | `str` | 数据来源标识（`swe_bench` 或 `r2e_gym`） |
+| `reward_model` | `dict` | 评估所需的 ground truth 元数据 |
+| `extra_info` | `dict` | 额外信息，可含 `tools_kwargs` |
+| `tools_kwargs` | `dict` | 可选，环境配置覆盖 |
+
+### 3.2 SWE-bench Verified
+
+```bash
+# 示例：准备 SWE-bench 验证集
+# 数据集需包含 repo, version, base_commit, test_patch, instance_id, FAIL_TO_PASS, PASS_TO_PASS 等字段
+DATA_DIR=~/data/swe_agent
+mkdir -p ${DATA_DIR}
+
+# 将处理好的 parquet 放入
+# ${DATA_DIR}/swe_bench_verified.parquet
+```
+
+**reward_model 字段示例**（SWE-bench）：
+```json
+{
+  "ground_truth": {
+    "repo": "django/django",
+    "version": "3.1",
+    "base_commit": "abc123...",
+    "test_patch": "diff --git a/...",
+    "instance_id": "django__django-12345",
+    "FAIL_TO_PASS": "[\"test_xyz\"]",
+    "PASS_TO_PASS": "[\"test_abc\"]"
+  }
+}
+```
+
+### 3.3 R2E-Gym
+
+```bash
+# 示例：准备 R2E-Gym 训练集
+DATA_DIR=~/data/swe_agent
+# ${DATA_DIR}/r2e_gym_train.parquet
+```
+
+**reward_model 字段示例**（R2E-Gym）：
+```json
+{
+  "ground_truth": {
+    "repo": "pytest-dev/pytest",
+    "expected_output_json": "{\"test_a\": \"PASSED\"}"
+  }
+}
+```
+
+---
+
+## 4. 推理（Inference）
+
+### 4.1 快速启动
+
+```bash
+# 使用默认参数
+bash examples/swe_agent_blackbox/run_infer.sh
+```
+
+### 4.2 自定义参数
+
+```bash
+# 通过环境变量覆盖
+MODEL_PATH=~/models/Qwen3-Coder-30B-A3B-Instruct \
+DATA_PATH=~/data/swe_agent/swe_bench_verified.parquet \
+MAX_SAMPLES=10 \
+TP=8 \
+TEMPERATURE=0.8 \
+bash examples/swe_agent_blackbox/run_infer.sh
+```
+
+### 4.3 直接调用 Python
+
+```bash
+python examples/swe_agent_blackbox/parallel_infer.py \
+    --model-path ~/models/Qwen3-Coder-30B-A3B-Instruct \
+    --data-path ~/data/swe_agent/swe_bench_verified.parquet \
+    --max-samples 5 \
+    --temperature 0.8 \
+    --top-p 0.9 \
+    --tensor-parallel-size 4 \
+    --engine vllm \
+    --max-turns 100
+```
+
+### 4.4 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `SWE_AGENT_MAX_TURNS` | `100` | Agent 最大交互轮数 |
+| `SWE_AGENT_ACTION_TIMEOUT` | `300` | 单步操作超时（秒） |
+| `SWE_AGENT_EVAL_TIMEOUT` | `600` | 评估脚本执行超时（秒） |
+| `VERL_LOGGING_LEVEL` | `INFO` | 日志级别 |
+
+### 4.5 输出
+
+推理完成后输出 resolve rate：
+```
+=> Resolved: 3/10 | Mean Score: 0.3000
+```
+
+---
+
+## 5. 训练（Training）
+
+### 5.1 快速启动
+
+```bash
+# 使用默认参数
+bash examples/swe_agent_blackbox/run_train.sh
+```
+
+### 5.2 自定义参数
+
+```bash
+MODEL_PATH=~/models/Qwen3-Coder-30B-A3B-Instruct \
+TRAIN_DATA=~/data/swe_agent/r2e_gym_train.parquet \
+VAL_DATA=~/data/swe_agent/swe_bench_val.parquet \
+TP=8 \
+TRAIN_BATCH_SIZE=8 \
+TOTAL_EPOCHS=30 \
+bash examples/swe_agent_blackbox/run_train.sh
+```
+
+### 5.3 Hydra 参数覆盖
+
+训练脚本底层使用 Hydra 配置，可通过命令行覆盖任意参数：
+
+```bash
+python examples/swe_agent_blackbox/train.py \
+    actor_rollout_ref.model.path=~/models/Qwen3-Coder-30B-A3B-Instruct \
+    data.train_files=~/data/swe_agent/r2e_gym_train.parquet \
+    data.val_files=~/data/swe_agent/swe_bench_val.parquet \
+    actor_rollout_ref.rollout.temperature=0.8 \
+    actor_rollout_ref.rollout.n=1 \
+    trainer.total_epochs=30 \
+    trainer.save_freq=10 \
+    trainer.test_freq=5 \
+    trainer.n_gpus_per_node=8
+```
+
+### 5.4 关键训练参数
+
+| 参数 | 路径 | 默认值 | 说明 |
+|------|------|--------|------|
+| TP 大小 | `actor_rollout_ref.rollout.tensor_model_parallel_size` | `4` | 张量并行度 |
+| 温度 | `actor_rollout_ref.rollout.temperature` | `0.8` | 采样温度 |
+| Prompt 长度 | `data.max_prompt_length` | `4096` | 最大 prompt token 数 |
+| Response 长度 | `data.max_response_length` | `65536` | 最大 response token 数 |
+| 训练 batch size | `data.train_batch_size` | `8` | 每个 training step 的样本数 |
+| Rollout 数 | `actor_rollout_ref.rollout.n` | `1` | 每个样本的 rollout 数（GRPO 可 >1） |
+| Advantage 估计 | `algorithm.adv_estimator` | `grpo` | 优势函数估计方法 |
+| Gateway 数 | `actor_rollout_ref.rollout.agent.gateway_count` | `1` | Gateway actor 数量 |
+
+---
+
+## 6. 验证清单
+
+### 6.1 导入测试
+
+```bash
+python -c "from examples.swe_agent_blackbox.agent_runner import agent_runner; print('OK')"
+python -c "from examples.swe_agent_blackbox.reward import reward_fn; print('OK')"
+python -c "from examples.swe_agent_blackbox.dataset import load_swe_dataset; print('OK')"
+python -c "from examples.swe_agent_blackbox.trainer_adapter import SWERolloutAdapter; print('OK')"
+```
+
+### 6.2 单样本推理
+
+```bash
+python examples/swe_agent_blackbox/parallel_infer.py \
+    --model-path ~/models/Qwen3-Coder-30B-A3B-Instruct \
+    --data-path ~/data/swe_agent/swe_bench_verified.parquet \
+    --max-samples 1
+```
+
+### 6.3 训练冒烟测试
+
+```bash
+python examples/swe_agent_blackbox/train.py \
+    actor_rollout_ref.model.path=~/models/Qwen3-Coder-30B-A3B-Instruct \
+    data.train_files=~/data/swe_agent/r2e_gym_train.parquet \
+    data.val_files=~/data/swe_agent/swe_bench_val.parquet \
+    data.train_batch_size=2 \
+    data.train_max_samples=4 \
+    data.val_max_samples=2 \
+    trainer.total_epochs=1 \
+    trainer.save_freq=-1 \
+    trainer.test_freq=-1
+```
+
+---
+
+## 7. 故障排查
+
+| 问题 | 可能原因 | 解决方式 |
+|------|----------|----------|
+| `Docker: not found` | 未安装 Docker | 安装 Docker 并确保当前用户有权限 |
+| `swerex.server 启动失败` | Docker 镜像不存在 | 检查镜像是否已拉取/构建 |
+| `tool_parser=None` | 模型不支持工具调用 | 使用支持 function calling 的模型 |
+| `Session entry not found` | agent_runner 异常导致 env 未注册 | 检查 agent_runner 日志 |
+| `Eval timeout` | 测试脚本执行超时 | 增大 `SWE_AGENT_EVAL_TIMEOUT` |
+| `All rollouts failed` | LLM 服务或 Gateway 启动失败 | 检查 vLLM/SGLang 服务状态 |
+| `OOM during training` | response_length 过大 | 减小 `data.max_response_length` |
