@@ -19,7 +19,7 @@ from uni_agent.blackbox.framework import OpenAICompatibleAgentFramework
 from uni_agent.blackbox.gateway.runtime import GatewayServingRuntime
 from uni_agent.utils import auto_await
 
-from examples.swe_agent_blackbox._helpers import detect_tool_parser
+from examples.swe_agent_blackbox.utils import detect_tool_parser
 from examples.swe_agent_blackbox.agent_runner import agent_runner
 from examples.swe_agent_blackbox.reward import reward_fn
 

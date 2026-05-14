@@ -21,7 +21,7 @@ from uni_agent.blackbox.framework.types import SessionRewardContext
 from uni_agent.interaction.env import AgentEnv
 from uni_agent.utils import auto_await
 
-from examples.swe_agent_blackbox._helpers import pop_session
+from examples.swe_agent_blackbox.utils import pop_session
 
 logger = logging.getLogger(__name__)
 

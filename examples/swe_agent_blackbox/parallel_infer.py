@@ -20,9 +20,10 @@ from typing import Any
 
 import numpy as np
 import ray
-from tensordict import TensorDict
 
-from verl.utils import hf_tokenizer, tensordict_utils as tu
+from verl import DataProto
+from verl.protocol import pad_dataproto_to_divisor
+from verl.utils import hf_tokenizer
 from verl.utils.transferqueue_utils import tq as _tq_mock
 from verl.workers.rollout.llm_server import LLMServerManager
 
@@ -31,7 +32,7 @@ from uni_agent.blackbox.framework.types import SessionRewardContext
 from uni_agent.blackbox.gateway.runtime import GatewayServingRuntime
 from uni_agent.utils import auto_await
 
-from examples.swe_agent_blackbox._helpers import detect_tool_parser
+from examples.swe_agent_blackbox.utils import detect_tool_parser
 from examples.swe_agent_blackbox.agent_runner import agent_runner
 from examples.swe_agent_blackbox.dataset import load_swe_dataset
 from examples.swe_agent_blackbox.reward import reward_fn
@@ -127,9 +128,22 @@ def run_inference(
         completion_timeout=completion_timeout,
     )
 
-    # 6. Build prompts and run
-    prompts = _build_prompts(samples, n)
-    logger.info("Starting %d agent session(s)...", len(prompts))
+    # 6. Build batch data and run
+    # Same DataProto construction as white-box (examples/agent_interaction/parallel_infer.py)
+    batch = DataProto(
+        non_tensor_batch={
+            "raw_prompt": np.array([sample["prompt"] for sample in samples], dtype=object),
+            "tools_kwargs": np.array(
+                [(sample.get("extra_info") or {}).get("tools_kwargs", {}) for sample in samples],
+                dtype=object,
+            ),
+        },
+        meta_info={},
+    ).repeat(n)
+
+    size_divisor = gateway_count
+    batch_padded, pad_size = pad_dataproto_to_divisor(batch, size_divisor)
+    logger.info("Starting %d agent session(s)...", batch_padded.batch.size(0))
 
     _tq_store: dict[str, Any] = {}
 
@@ -146,7 +160,7 @@ def run_inference(
     @auto_await
     async def _generate():
         return await framework.generate_sequences(
-            prompts,
+            batch_padded.batch,
             global_steps=0,
             partition_id="inference",
             num_sessions=n,
@@ -237,25 +251,6 @@ def _init_hydra_config(
     config.trainer.nnodes = nnodes
     config.trainer.n_gpus_per_node = n_gpus_per_node
     return config
-
-
-def _build_prompts(samples: list[dict], n: int) -> TensorDict:
-    """Build a TensorDict batch from preprocessed samples, repeating each n times."""
-    raw_prompts = []
-    uids = []
-    tools_kwargs_list = []
-    for i, sample in enumerate(samples):
-        for _ in range(n):
-            raw_prompts.append(sample["raw_prompt"])
-            uids.append(f"sample_{i}")
-            tools_kwargs_list.append(sample.get("tools_kwargs", {}))
-    return tu.get_tensordict(
-        tensor_dict={
-            "raw_prompt": raw_prompts,
-            "uid": uids,
-            "tools_kwargs": tools_kwargs_list,
-        }
-    )
 
 
 # =====================================================================

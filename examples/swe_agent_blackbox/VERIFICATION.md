@@ -8,11 +8,11 @@
 
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
-| 1.1 | 模块导入 | 所有 `.py` 文件可正常 import，无循环依赖 | PASS（修复了裸模块名导入） |
+| 1.1 | 模块导入 | 所有 `.py` 文件可正常 import，无循环依赖 | PASS（修复了裸模块名导入；_helpers.py → utils.py） |
 | 1.2 | 类型签名 | agent_runner / reward_fn / SWERolloutAdapter 的接口签名与 framework 预期一致 | PASS |
 | 1.3 | Hydra 配置 | `ppo_trainer.yaml` 和 `parallel_infer.yaml` 能被 Hydra 正确 compose，无字段缺失 | PASS |
-| 1.4 | Session Store 逻辑 | `_helpers.py` 的 register/pop 逻辑正确，pop 后 session 不残留 | PASS |
-| 1.5 | 工具转换 | `tool_call_to_bash` 对 execute_bash、str_replace_editor、submit 的转换结果正确 | PASS |
+| 1.4 | Session Store 逻辑 | `utils.py` 的 register/pop 逻辑正确，pop 后 session 不残留 | PASS |
+| 1.5 | 工具转换 | `_tool_call_to_bash` 对 execute_bash、str_replace_editor、submit 的转换结果正确 | PASS |
 
 ## Level 2：数据集验证（无需 GPU / Docker）
 

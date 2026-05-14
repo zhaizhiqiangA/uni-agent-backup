@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 执行指南
 
-> 版本：v1.0 | 最后更新：2025-05-13
+> 版本：v1.1 | 最后更新：2025-05-14
 
 ---
 
@@ -248,6 +248,7 @@ python -c "from examples.swe_agent_blackbox.agent_runner import agent_runner; pr
 python -c "from examples.swe_agent_blackbox.reward import reward_fn; print('OK')"
 python -c "from examples.swe_agent_blackbox.dataset import load_swe_dataset; print('OK')"
 python -c "from examples.swe_agent_blackbox.trainer_adapter import SWERolloutAdapter; print('OK')"
+python -c "from examples.swe_agent_blackbox.utils import register_session, pop_session, detect_tool_parser; print('OK')"
 ```
 
 ### 6.2 单样本推理

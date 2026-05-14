@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.0 | 最后更新：2025-05-13
+> 版本：v1.1 | 最后更新：2025-05-14
 
 ## 1. 概述
 
@@ -56,7 +56,7 @@
 | Agent Runner | 内联 async 函数 | 交互循环简单，无需外部进程 |
 | Reward 逻辑 | 参考白盒实现 | 经过验证，与白盒结果可对比 |
 | Env 生命周期 | agent_runner 创建保持存活，reward_fn 评估后关闭 | 支持 reward_fn 中的沙箱测试评估 |
-| 数据集 | 纯工具函数，不继承 RLHFDataset | 只做字段映射，无需框架依赖 |
+| 数据集 | 纯工具函数，只做加载和截断 | 对齐白盒，字段映射在使用时做 |
 | 训练集成 | agent_loop_manager_class 配置 | verl main_ppo_sync 原生支持 |
 
 ### 2.3 Session Store 模式
@@ -64,7 +64,7 @@
 黑盒框架将 agent_runner 与 reward_fn 分离，但 SWE-bench 评估需要沙箱环境。通过模块级 dict 解决：
 
 ```python
-# _helpers.py
+# utils.py
 _active_sessions: dict[str, dict] = {}
 
 def register_session(session_id, env, submission, metadata):
@@ -83,15 +83,18 @@ def pop_session(session_id):
 
 ### 2.4 字段转发机制
 
-Framework 的 `_runner_kwargs_for_sample()` 只转发 `tools_kwargs`。通过 dataset 预处理合并字段：
+Framework 的 `_runner_kwargs_for_sample()` 只转发 `tools_kwargs`。Parquet 数据由 `examples/data_preprocess/` 脚本预处理，reward 信息已在 `tools_kwargs.reward` 中：
 
 ```python
-# dataset.py — preprocess_swe_sample()
-tools_kwargs.setdefault("data_source", sample.get("data_source"))
-tools_kwargs.setdefault("reward_model", sample.get("reward_model"))
+# agent_runner.py — 从 tools_kwargs.reward 读取 reward 信息
+reward_config = tools_kwargs.get("reward", {})
+metadata = {
+    "data_source": reward_config.get("name", "unknown"),
+    "reward_model": reward_config.get("metadata", {}),
+}
 ```
 
-这样 `data_source` 和 `reward_model` 随 `tools_kwargs` 传递到 agent_runner，再通过 session store 传递到 reward_fn。
+数据加载不做额外字段映射（对齐白盒 `examples/agent_interaction/parallel_infer.py`），字段映射在构建 `DataProto` 时内联完成。
 
 ---
 
@@ -101,10 +104,10 @@ tools_kwargs.setdefault("reward_model", sample.get("reward_model"))
 
 ```
 examples/swe_agent_blackbox/
-├── _helpers.py              # 公共工具：session store、env 创建、工具转换
-├── agent_runner.py          # Agent runner：多轮工具调用循环
+├── utils.py                 # 共享工具：session store、工具检测
+├── agent_runner.py          # Agent runner：env 创建 + 工具转换 + 多轮交互循环（自包含）
 ├── reward.py                # Reward：SWE-bench / R2E-Gym 评估
-├── dataset.py               # 数据集预处理工具函数
+├── dataset.py               # 数据集加载（只做加载和截断）
 ├── trainer_adapter.py       # 训练适配器（SWERolloutAdapter）
 ├── parallel_infer.py        # 并行推理入口
 ├── train.py                 # 训练入口（TaskRunner + run_ppo）
@@ -116,6 +119,16 @@ examples/swe_agent_blackbox/
 ```
 
 ### 3.2 agent_runner
+
+**自包含模块**：env 创建、工具转换、prompt 解析、多轮交互循环全部内聚在此文件中。
+
+**对外暴露**：只有 `agent_runner()` 函数。
+
+**内部函数**（私有）：
+- `_create_agent_env`：创建 AgentEnv，deep-merge 默认配置与 tools_kwargs.env
+- `_get_swe_tools` / `_get_swe_tool_schemas`：获取工具实例和 schema
+- `_tool_call_to_bash`：转换 tool call 为 bash（参考白盒 `ToolsManager.get_tool_bash_command`）
+- `_parse_raw_prompt`：将 raw_prompt 标准化为消息列表
 
 **职责**：创建沙箱环境，运行 Agent 与 LLM 的多轮交互循环。
 
@@ -164,9 +177,8 @@ examples/swe_agent_blackbox/
 
 ### 3.5 dataset
 
-**纯工具函数**，不继承任何基类：
-- `preprocess_swe_sample(sample)` → 字段映射与合并
-- `load_swe_dataset(data_path, max_samples)` → 加载 parquet 并预处理
+**纯工具函数**，不继承任何基类，不做字段预处理（对齐白盒）：
+- `load_swe_dataset(data_path, max_samples)` → 加载 parquet、截断、返回原始样本
 
 ---
 
@@ -214,21 +226,22 @@ ppo_trainer.yaml (Hydra compose)
 ### 5.2 内部依赖
 
 ```
-agent_runner ──→ _helpers (session store, env, tools)
+agent_runner ──→ utils (session store)
                ──→ uni_agent.blackbox.framework.types (SessionHandle)
                ──→ uni_agent.interaction.env (AgentEnv)
+               ──→ uni_agent.tools (get_tool)
 
-reward ────────→ _helpers (session store)
+reward ────────→ utils (session store)
                ──→ uni_agent.blackbox.framework.types (SessionRewardContext)
                ──→ uni_agent.interaction.env (AgentEnv)
                ──→ swebench.harness (eval, grading)
                ──→ r2egym.repo_analysis (log parser)
 
-trainer_adapter → agent_runner, reward
+trainer_adapter → agent_runner, reward, utils (detect_tool_parser)
                ──→ uni_agent.blackbox.framework (Framework)
                ──→ uni_agent.blackbox.gateway (Runtime)
 
-parallel_infer → agent_runner, reward, dataset
+parallel_infer → agent_runner, reward, dataset, utils (detect_tool_parser)
                ──→ uni_agent.blackbox.framework (Framework)
                ──→ uni_agent.blackbox.gateway (Runtime)
 
