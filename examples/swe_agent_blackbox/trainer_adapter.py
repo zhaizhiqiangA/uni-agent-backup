@@ -20,7 +20,7 @@ from uni_agent.blackbox.gateway.runtime import GatewayServingRuntime
 from uni_agent.utils import auto_await
 
 from examples.swe_agent_blackbox.utils import detect_tool_parser
-from examples.swe_agent_blackbox.agent_runner import agent_runner
+from examples.swe_agent_blackbox.agent_runner import agent_runner, load_agent_config
 from examples.swe_agent_blackbox.reward import reward_fn
 
 logger = logging.getLogger(__name__)
@@ -137,6 +137,13 @@ class SWERolloutAdapter:
         instance.num_train_sessions = int(_config_get(rollout_cfg, "n", 1))
         val_kwargs = _config_get(rollout_cfg, "val_kwargs", {})
         instance.num_val_sessions = int(_config_get(val_kwargs, "n", instance.num_train_sessions))
+
+        # Load agent config from yaml (same format as white-box agent_config.yaml)
+        agent_config_path = _config_get(agent_framework_cfg, "agent_config_path")
+        instance.agent_cfg = load_agent_config(agent_config_path) if agent_config_path else {}
+        if instance.agent_cfg:
+            logger.info("Loaded agent config from: %s", agent_config_path)
+
         instance.framework = OpenAICompatibleAgentFramework(
             session_runtime=runtime,
             agent_runner=agent_runner,
@@ -167,6 +174,12 @@ class SWERolloutAdapter:
             for uid in (uids.tolist() if hasattr(uids, "tolist") else list(uids))
         }
         self.replay_buffer.add(partition_id, items)
+
+        # Inject agent config into each sample's tools_kwargs
+        if self.agent_cfg:
+            tk_list = tu.get(prompts, "tools_kwargs")
+            for i in range(len(tk_list)):
+                tk_list[i]["_agent_config"] = self.agent_cfg
 
         stats = await self.framework.generate_sequences(
             prompts,

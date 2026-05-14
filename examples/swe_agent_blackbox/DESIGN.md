@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.1 | 最后更新：2025-05-14
+> 版本：v1.2 | 最后更新：2025-05-14
 
 ## 1. 概述
 
@@ -53,9 +53,10 @@
 |------|------|------|
 | 流程架构 | deepeyes_with_gateway 模式 | 架构清晰，已验证 |
 | Reward 评估位置 | reward_fn 中执行 | 职责分离，符合 framework 设计 |
-| Agent Runner | 内联 async 函数 | 交互循环简单，无需外部进程 |
+| Agent Runner | 内联 async 函数，配置驱动 | 交互循环从 agent_config.yaml 读取 env/tools/interaction 配置 |
 | Reward 逻辑 | 参考白盒实现 | 经过验证，与白盒结果可对比 |
 | Env 生命周期 | agent_runner 创建保持存活，reward_fn 评估后关闭 | 支持 reward_fn 中的沙箱测试评估 |
+| 交互行为 | 对齐白盒 Interaction.step() | timeout_budget、TerminalNotAliveError、finish/submit 检测 |
 | 数据集 | 纯工具函数，只做加载和截断 | 对齐白盒，字段映射在使用时做 |
 | 训练集成 | agent_loop_manager_class 配置 | verl main_ppo_sync 原生支持 |
 
@@ -122,13 +123,23 @@ examples/swe_agent_blackbox/
 
 **自包含模块**：env 创建、工具转换、prompt 解析、多轮交互循环全部内聚在此文件中。
 
-**对外暴露**：只有 `agent_runner()` 函数。
+**配置驱动**：通过 `load_agent_config(path)` 读取白盒格式的 agent_config.yaml，env 默认配置、工具列表、交互参数（max_turns、action_timeout、timeout_budget）均从配置读取，无硬编码依赖。
+
+**对外暴露**：`agent_runner()` 函数和 `load_agent_config()` 工具函数。
 
 **内部函数**（私有）：
-- `_create_agent_env`：创建 AgentEnv，deep-merge 默认配置与 tools_kwargs.env
-- `_get_swe_tools` / `_get_swe_tool_schemas`：获取工具实例和 schema
+- `_resolve_agent_config`：合并 yaml 配置与 fallback 默认值
+- `_create_agent_env`：创建 AgentEnv，deep-merge yaml 默认 + parquet per-sample；处理 parquet image 字段层级映射
+- `_get_tools` / `_get_tool_schemas`：从配置加载工具实例和 schema
 - `_tool_call_to_bash`：转换 tool call 为 bash（参考白盒 `ToolsManager.get_tool_bash_command`）
 - `_parse_raw_prompt`：将 raw_prompt 标准化为消息列表
+
+**交互行为**（对齐白盒 `uni_agent.agent_loop.Interaction`）：
+- 提交检测：`"finish"` 和 `"submit"` 均识别
+- timeout_budget：可配置，每次 ActionTimeoutError 递减，耗尽退出
+- TerminalNotAliveError：捕获后退出
+- 逐步日志：每步打印 STEP header + ACTION
+- exit_reason 追踪：finished / no_tool_calls / max_step_limit / timeout_budget_exhausted / terminal_not_alive
 
 **职责**：创建沙箱环境，运行 Agent 与 LLM 的多轮交互循环。
 
@@ -228,8 +239,9 @@ ppo_trainer.yaml (Hydra compose)
 ```
 agent_runner ──→ utils (session store)
                ──→ uni_agent.blackbox.framework.types (SessionHandle)
-               ──→ uni_agent.interaction.env (AgentEnv)
+               ──→ uni_agent.interaction.env (AgentEnv, ActionTimeoutError, ActionIncorrectSyntaxError, TerminalNotAliveError)
                ──→ uni_agent.tools (get_tool)
+               ──→ agent_config.yaml (env, tools, interaction config)
 
 reward ────────→ utils (session store)
                ──→ uni_agent.blackbox.framework.types (SessionRewardContext)

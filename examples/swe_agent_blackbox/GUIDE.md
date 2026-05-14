@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 执行指南
 
-> 版本：v1.1 | 最后更新：2025-05-14
+> 版本：v1.2 | 最后更新：2025-05-14
 
 ---
 
@@ -165,15 +165,16 @@ python examples/swe_agent_blackbox/parallel_infer.py \
     --top-p 0.9 \
     --tensor-parallel-size 4 \
     --engine vllm \
-    --max-turns 100
+    --max-turns 100 \
+    --agent-config-path examples/agent_interaction/agent_config.yaml
 ```
 
 ### 4.4 环境变量
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `SWE_AGENT_MAX_TURNS` | `100` | Agent 最大交互轮数 |
-| `SWE_AGENT_ACTION_TIMEOUT` | `300` | 单步操作超时（秒） |
+| `SWE_AGENT_MAX_TURNS` | `100` | Agent 最大交互轮数（被 agent_config.yaml 覆盖） |
+| `SWE_AGENT_ACTION_TIMEOUT` | `300` | 单步操作超时（秒）（被 agent_config.yaml 覆盖） |
 | `SWE_AGENT_EVAL_TIMEOUT` | `600` | 评估脚本执行超时（秒） |
 | `VERL_LOGGING_LEVEL` | `INFO` | 日志级别 |
 

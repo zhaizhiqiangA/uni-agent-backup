@@ -33,7 +33,7 @@ from uni_agent.blackbox.gateway.runtime import GatewayServingRuntime
 from uni_agent.utils import auto_await
 
 from examples.swe_agent_blackbox.utils import detect_tool_parser
-from examples.swe_agent_blackbox.agent_runner import agent_runner
+from examples.swe_agent_blackbox.agent_runner import agent_runner, load_agent_config
 from examples.swe_agent_blackbox.dataset import load_swe_dataset
 from examples.swe_agent_blackbox.reward import reward_fn
 
@@ -66,10 +66,16 @@ def run_inference(
     gateway_count: int = 1,
     completion_timeout: float = 600.0,
     tool_parser: str | None = None,
+    agent_config_path: str | None = None,
 ) -> dict[str, Any]:
     """Run parallel SWE-agent inference using the blackbox framework."""
     if not ray.is_initialized():
         ray.init()
+
+    # 0. Load agent config
+    agent_cfg = load_agent_config(agent_config_path) if agent_config_path else {}
+    if agent_cfg:
+        logger.info("Loaded agent config from: %s", agent_config_path)
 
     # 1. Init Hydra config
     config = _init_hydra_config(
@@ -130,13 +136,17 @@ def run_inference(
 
     # 6. Build batch data and run
     # Same DataProto construction as white-box (examples/agent_interaction/parallel_infer.py)
+    _tools_kwargs_list = []
+    for sample in samples:
+        tk = (sample.get("extra_info") or {}).get("tools_kwargs", {})
+        if agent_cfg:
+            tk["_agent_config"] = agent_cfg
+        _tools_kwargs_list.append(tk)
+
     batch = DataProto(
         non_tensor_batch={
             "raw_prompt": np.array([sample["prompt"] for sample in samples], dtype=object),
-            "tools_kwargs": np.array(
-                [(sample.get("extra_info") or {}).get("tools_kwargs", {}) for sample in samples],
-                dtype=object,
-            ),
+            "tools_kwargs": np.array(_tools_kwargs_list, dtype=object),
         },
         meta_info={},
     ).repeat(n)
@@ -274,6 +284,11 @@ def main():
     parser.add_argument("--n-gpus-per-node", type=int, default=8)
     parser.add_argument("--tensor-parallel-size", "--tp", type=int, default=4)
     parser.add_argument("--tool-parser", type=str, default=None)
+    parser.add_argument(
+        "--agent-config-path", type=str,
+        default="examples/agent_interaction/agent_config.yaml",
+        help="Path to agent config YAML (same format as white-box).",
+    )
     args = parser.parse_args()
 
     os.environ["SWE_AGENT_MAX_TURNS"] = str(args.max_turns)
@@ -292,6 +307,7 @@ def main():
         n_gpus_per_node=args.n_gpus_per_node,
         tensor_parallel_size=args.tensor_parallel_size,
         tool_parser=args.tool_parser,
+        agent_config_path=args.agent_config_path,
     )
 
 
