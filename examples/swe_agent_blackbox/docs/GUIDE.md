@@ -139,7 +139,7 @@ DATA_DIR=~/data/swe_agent
 
 ```bash
 # 使用默认参数
-bash examples/swe_agent_blackbox/run_infer.sh
+bash examples/swe_agent_blackbox/scripts/run_infer.sh
 ```
 
 ### 4.2 自定义参数
@@ -151,7 +151,7 @@ DATA_PATH=~/data/swe_agent/swe_bench_verified.parquet \
 MAX_SAMPLES=10 \
 TP=8 \
 TEMPERATURE=0.8 \
-bash examples/swe_agent_blackbox/run_infer.sh
+bash examples/swe_agent_blackbox/scripts/run_infer.sh
 ```
 
 ### 4.3 直接调用 Python
@@ -193,7 +193,7 @@ python examples/swe_agent_blackbox/parallel_infer.py \
 
 ```bash
 # 使用默认参数
-bash examples/swe_agent_blackbox/run_train.sh
+bash examples/swe_agent_blackbox/scripts/run_train.sh
 ```
 
 ### 5.2 自定义参数
@@ -205,7 +205,7 @@ VAL_DATA=~/data/swe_agent/swe_bench_val.parquet \
 TP=8 \
 TRAIN_BATCH_SIZE=8 \
 TOTAL_EPOCHS=30 \
-bash examples/swe_agent_blackbox/run_train.sh
+bash examples/swe_agent_blackbox/scripts/run_train.sh
 ```
 
 ### 5.3 Hydra 参数覆盖

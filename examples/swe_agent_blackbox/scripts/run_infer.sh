@@ -2,7 +2,7 @@
 # Parallel inference for the blackbox SWE-agent recipe.
 #
 # Usage:
-#   bash examples/swe_agent_blackbox/run_infer.sh
+#   bash examples/swe_agent_blackbox/scripts/run_infer.sh
 
 set -euo pipefail
 
@@ -21,6 +21,7 @@ ENGINE="${ENGINE:-vllm}"
 TP="${TP:-4}"
 
 # ── Agent parameters ─────────────────────────────────────────────────────
+AGENT_CONFIG_PATH="${AGENT_CONFIG_PATH:-examples/swe_agent_blackbox/config/agent_config.yaml}"
 export SWE_AGENT_MAX_TURNS="${SWE_AGENT_MAX_TURNS:-100}"
 export SWE_AGENT_ACTION_TIMEOUT="${SWE_AGENT_ACTION_TIMEOUT:-300}"
 export SWE_AGENT_EVAL_TIMEOUT="${SWE_AGENT_EVAL_TIMEOUT:-600}"
@@ -46,4 +47,5 @@ python examples/swe_agent_blackbox/parallel_infer.py \
     --n "${N}" \
     --engine "${ENGINE}" \
     --tensor-parallel-size "${TP}" \
-    --max-turns "${SWE_AGENT_MAX_TURNS}"
+    --max-turns "${SWE_AGENT_MAX_TURNS}" \
+    --agent-config-path "${AGENT_CONFIG_PATH}"

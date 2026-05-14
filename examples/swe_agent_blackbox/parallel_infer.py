@@ -286,7 +286,7 @@ def main():
     parser.add_argument("--tool-parser", type=str, default=None)
     parser.add_argument(
         "--agent-config-path", type=str,
-        default="examples/agent_interaction/agent_config.yaml",
+        default="examples/swe_agent_blackbox/config/agent_config.yaml",
         help="Path to agent config YAML (same format as white-box).",
     )
     args = parser.parse_args()

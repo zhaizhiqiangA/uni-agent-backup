@@ -5,7 +5,7 @@
 # Training data: R2E-Gym; Validation data: SWE-bench.
 #
 # Usage:
-#   bash examples/swe_agent_blackbox/run_train.sh
+#   bash examples/swe_agent_blackbox/scripts/run_train.sh
 
 set -euo pipefail
 
@@ -41,7 +41,7 @@ echo "TP:        ${TP}"
 echo "Nodes/GPUs: ${NNODES}x${N_GPUS}"
 echo "==================================="
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
 python examples/swe_agent_blackbox/train.py \
     actor_rollout_ref.model.path="${MODEL_PATH}" \

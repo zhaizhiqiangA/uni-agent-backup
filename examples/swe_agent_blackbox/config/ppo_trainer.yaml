@@ -52,6 +52,7 @@ actor_rollout_ref:
       num_workers: 8
       gateway_count: 1
       agent_loop_manager_class: examples.swe_agent_blackbox.trainer_adapter.SWERolloutAdapter
+      agent_config_path: examples/swe_agent_blackbox/config/agent_config.yaml
 
   actor:
     use_kl_loss: false

@@ -115,8 +115,13 @@ examples/swe_agent_blackbox/
 ├── config/
 │   ├── ppo_trainer.yaml     # PPO 训练配置
 │   └── parallel_infer.yaml  # 推理配置
-├── run_infer.sh             # 推理启动脚本
-└── run_train.sh             # 训练启动脚本
+├── docs/
+│   ├── DESIGN.md            # 特性设计文档
+│   ├── GUIDE.md             # 执行指南
+│   └── VERIFICATION.md      # 验证清单
+└── scripts/
+    ├── run_infer.sh          # 推理启动脚本
+    └── run_train.sh          # 训练启动脚本
 ```
 
 ### 3.2 agent_runner
