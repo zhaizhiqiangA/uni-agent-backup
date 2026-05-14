@@ -245,7 +245,7 @@ python examples/swe_agent_blackbox/train.py \
 ### 6.1 导入测试
 
 ```bash
-python -c "from examples.swe_agent_blackbox.agent_runner import agent_runner; print('OK')"
+python -c "from examples.swe_agent_blackbox.uniagent_swe_agent_runner import agent_runner; print('OK')"
 python -c "from examples.swe_agent_blackbox.reward import reward_fn; print('OK')"
 python -c "from examples.swe_agent_blackbox.dataset import load_swe_dataset; print('OK')"
 python -c "from examples.swe_agent_blackbox.trainer_adapter import SWERolloutAdapter; print('OK')"

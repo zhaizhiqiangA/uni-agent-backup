@@ -87,7 +87,7 @@ def pop_session(session_id):
 Framework 的 `_runner_kwargs_for_sample()` 只转发 `tools_kwargs`。Parquet 数据由 `examples/data_preprocess/` 脚本预处理，reward 信息已在 `tools_kwargs.reward` 中：
 
 ```python
-# agent_runner.py — 从 tools_kwargs.reward 读取 reward 信息
+# uniagent_swe_agent_runner.py — 从 tools_kwargs.reward 读取 reward 信息
 reward_config = tools_kwargs.get("reward", {})
 metadata = {
     "data_source": reward_config.get("name", "unknown"),
@@ -106,7 +106,7 @@ metadata = {
 ```
 examples/swe_agent_blackbox/
 ├── utils.py                 # 共享工具：session store、工具检测
-├── agent_runner.py          # Agent runner：env 创建 + 工具转换 + 多轮交互循环（自包含）
+├── uniagent_swe_agent_runner.py  # Agent runner：env 创建 + 白盒组件复用（AgentInteraction + ToolsManager）
 ├── reward.py                # Reward：SWE-bench / R2E-Gym 评估
 ├── dataset.py               # 数据集加载（只做加载和截断）
 ├── trainer_adapter.py       # 训练适配器（SWERolloutAdapter）
@@ -124,60 +124,38 @@ examples/swe_agent_blackbox/
     └── run_train.sh          # 训练启动脚本
 ```
 
-### 3.2 agent_runner
+### 3.2 uniagent_swe_agent_runner
 
-**自包含模块**：env 创建、工具转换、prompt 解析、多轮交互循环全部内聚在此文件中。
+**复用白盒组件**：多轮交互循环、工具解析/转换、错误处理均委托给白盒 `AgentInteraction`、`OpenAICompatibleChatModel`、`ToolsManager`，不再重复实现。
 
-**配置驱动**：通过 `load_agent_config(path)` 读取白盒格式的 agent_config.yaml，env 默认配置、工具列表、交互参数（max_turns、action_timeout、timeout_budget）均从配置读取，无硬编码依赖。
+**配置驱动**：通过 `load_agent_config(path)` 读取白盒格式的 agent_config.yaml，env 默认配置、工具列表、交互参数均从配置读取。
 
 **对外暴露**：`agent_runner()` 函数和 `load_agent_config()` 工具函数。
 
 **内部函数**（私有）：
 - `_resolve_agent_config`：合并 yaml 配置与 fallback 默认值
-- `_create_agent_env`：创建 AgentEnv，deep-merge yaml 默认 + parquet per-sample；处理 parquet image 字段层级映射
-- `_get_tools` / `_get_tool_schemas`：从配置加载工具实例和 schema
-- `_tool_call_to_bash`：转换 tool call 为 bash（参考白盒 `ToolsManager.get_tool_bash_command`）
-- `_parse_raw_prompt`：将 raw_prompt 标准化为消息列表
+- `_create_agent_env`：创建 AgentEnv，deep-merge yaml 默认 + parquet per-sample
 
-**交互行为**（对齐白盒 `uni_agent.agent_loop.Interaction`）：
-- 提交检测：`"finish"` 和 `"submit"` 均识别
-- timeout_budget：可配置，每次 ActionTimeoutError 递减，耗尽退出
-- TerminalNotAliveError：捕获后退出
-- 逐步日志：每步打印 STEP header + ACTION
-- exit_reason 追踪：finished / no_tool_calls / max_step_limit / timeout_budget_exhausted / terminal_not_alive
-
-**职责**：创建沙箱环境，运行 Agent 与 LLM 的多轮交互循环。
+**职责**：创建沙箱环境，组装白盒组件运行交互循环，存入 session store。
 
 **流程**：
 1. 解析 `raw_prompt` 为消息列表
 2. 创建并启动 AgentEnv（Docker 容器 + swerex 服务）
-3. 安装工具（execute_bash、str_replace_editor、submit）
-4. 通过 AsyncOpenAI 客户端调用 Gateway（`session.base_url`）
-5. 多轮循环：LLM 生成 → 解析 tool_calls → 转换为 bash → env.run_action → 观察结果
-6. 检测到 submit 工具调用时提取 submission 并退出
-7. 将 (env, submission, metadata) 存入 session store
-
-**关键参数**（环境变量）：
-- `SWE_AGENT_MAX_TURNS`：最大交互轮数，默认 100
-- `SWE_AGENT_ACTION_TIMEOUT`：单步操作超时（秒），默认 300
+3. 创建 `OpenAICompatibleChatModel`（指向 gateway）、`ToolsManager`、`AgentInteraction`
+4. 调用 `interaction.run()` 执行多轮交互
+5. 将 (env, metadata) 存入 session store
 
 ### 3.3 reward
 
 **职责**：在沙箱环境中运行测试，判定 agent 提交是否正确。
 
+**复用白盒评估**：直接实例化白盒 `SWEBenchRewardSpec` / `R2EGymRewardSpec` 调用 `compute_reward()`，不重复实现评估逻辑。
+
 **评估流程**：
-
-**SWE-bench**：
-1. 从 reward_model 中提取 instance 元数据（repo、version、base_commit、test_patch）
-2. 构建 eval script（conda 激活、git checkout、apply test patch、运行测试）
-3. 写入容器并执行
-4. 解析输出（START_TEST_OUTPUT / END_TEST_OUTPUT 之间的内容）
-5. 使用 swebench harness 的 `get_eval_tests_report` + `get_resolution_status` 判定
-
-**R2E-Gym**：
-1. 执行容器内 `/root/run_tests.sh`
-2. 使用 r2egym 的 `parse_log_fn` 解析输出
-3. 对比 `parsed_status` 与 `expected_status`（ground truth JSON）
+1. 从 session store 取出 env + metadata
+2. 根据 `data_source` 选择对应的白盒 reward spec
+3. 调用 `spec.compute_reward()` 执行测试评估
+4. 关闭 env，返回分数
 
 **评分**：resolved = 1.0，否则 0.0
 
@@ -244,15 +222,18 @@ ppo_trainer.yaml (Hydra compose)
 ```
 agent_runner ──→ utils (session store)
                ──→ uni_agent.blackbox.framework.types (SessionHandle)
-               ──→ uni_agent.interaction.env (AgentEnv, ActionTimeoutError, ActionIncorrectSyntaxError, TerminalNotAliveError)
-               ──→ uni_agent.tools (get_tool)
+               ──→ uni_agent.interaction.env (AgentEnv, AgentEnvConfig)
+               ──→ uni_agent.interaction.interaction (AgentInteraction)
+               ──→ uni_agent.interaction.model (OpenAICompatibleChatModel)
+               ──→ uni_agent.interaction.tools_manager (ToolsManager, ToolsManagerConfig)
+               ──→ uni_agent.tools (ToolConfig)
                ──→ agent_config.yaml (env, tools, interaction config)
 
 reward ────────→ utils (session store)
                ──→ uni_agent.blackbox.framework.types (SessionRewardContext)
                ──→ uni_agent.interaction.env (AgentEnv)
-               ──→ swebench.harness (eval, grading)
-               ──→ r2egym.repo_analysis (log parser)
+               ──→ uni_agent.reward.swe_bench (SWEBenchRewardSpec)
+               ──→ uni_agent.reward.r2e_gym (R2EGymRewardSpec)
 
 trainer_adapter → agent_runner, reward, utils (detect_tool_parser)
                ──→ uni_agent.blackbox.framework (Framework)

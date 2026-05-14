@@ -9,10 +9,10 @@
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
 | 1.1 | 模块导入 | 所有 `.py` 文件可正常 import，无循环依赖 | PASS |
-| 1.2 | 类型签名 | agent_runner / reward_fn / SWERolloutAdapter 的接口签名与 framework 预期一致 | PASS |
+| 1.2 | 类型签名 | agent_runner (uniagent_swe_agent_runner) / reward_fn / SWERolloutAdapter 的接口签名与 framework 预期一致 | PASS |
 | 1.3 | Hydra 配置 | `ppo_trainer.yaml` 和 `parallel_infer.yaml` 能被 Hydra 正确 compose，无字段缺失 | PASS |
 | 1.4 | Session Store 逻辑 | `utils.py` 的 register/pop 逻辑正确，pop 后 session 不残留 | PASS |
-| 1.5 | 工具转换 | `_tool_call_to_bash` 对 execute_bash、str_replace_editor、submit 的转换结果正确 | PASS |
+| 1.5 | 工具转换 | `ToolsManager.get_tool_bash_command` 对 execute_bash、str_replace_editor、submit 的转换结果正确 | PASS |
 | 1.6 | Agent 配置加载 | `load_agent_config` 能正确解析白盒 agent_config.yaml | PASS |
 | 1.7 | Env image 映射 | parquet `env.image` 正确映射到 `AgentEnvConfig.deployment.image` | PASS |
 

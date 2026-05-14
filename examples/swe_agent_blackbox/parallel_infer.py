@@ -33,7 +33,7 @@ from uni_agent.blackbox.gateway.runtime import GatewayServingRuntime
 from uni_agent.utils import auto_await
 
 from examples.swe_agent_blackbox.utils import detect_tool_parser
-from examples.swe_agent_blackbox.agent_runner import agent_runner, load_agent_config
+from examples.swe_agent_blackbox.uniagent_swe_agent_runner import agent_runner, load_agent_config
 from examples.swe_agent_blackbox.dataset import load_swe_dataset
 from examples.swe_agent_blackbox.reward import reward_fn
 
