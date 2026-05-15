@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13
+> 创建日期：2025-05-13 | 最后更新：2025-05-14
 
 ---
 
@@ -10,19 +10,20 @@
 |---|------|--------|------|
 | 1.1 | 模块导入 | 所有 `.py` 文件可正常 import，无循环依赖 | PASS |
 | 1.2 | 类型签名 | agent_runner (uniagent_swe_agent_runner) / reward_fn / SWERolloutAdapter 的接口签名与 framework 预期一致 | PASS |
-| 1.3 | Hydra 配置 | `ppo_trainer.yaml` 和 `parallel_infer.yaml` 能被 Hydra 正确 compose，无字段缺失 | PASS |
+| 1.3 | Hydra 配置 | `ppo_trainer.yaml` 能被 Hydra 正确 compose，agent_config_path / gateway_count / agent_loop_manager_class 字段存在 | PASS |
 | 1.4 | Session Store 逻辑 | `utils.py` 的 register/pop 逻辑正确，pop 后 session 不残留 | PASS |
 | 1.5 | 工具转换 | `ToolsManager.get_tool_bash_command` 对 execute_bash、str_replace_editor、submit 的转换结果正确 | PASS |
-| 1.6 | Agent 配置加载 | `load_agent_config` 能正确解析白盒 agent_config.yaml | PASS |
-| 1.7 | Env image 映射 | parquet `env.image` 正确映射到 `AgentEnvConfig.deployment.image` | PASS |
+| 1.6 | Agent 配置加载 | `load_agent_config` 能正确解析 agent_config.yaml（env/tools/interaction 字段齐全） | PASS |
+| 1.7 | Env image 映射 | parquet `env.image` 通过 `_deep_merge` 正确合并到 `AgentEnvConfig.deployment.image`，type/command 保留 | PASS |
 
 ## Level 2：数据集验证（无需 GPU / Docker）
 
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
-| 2.1 | 数据集加载 | `load_swe_dataset` 能正确加载 parquet 文件 | 待验证（需数据） |
-| 2.2 | 字段映射 | `preprocess_swe_sample` 正确合并 data_source / reward_model 到 tools_kwargs | 待验证（需数据） |
-| 2.3 | raw_prompt 构建 | prompt 为 str / list / 已有 raw_prompt 三种情况都能正确处理 | 待验证 |
+| 2.1 | 数据集加载 | `load_swe_dataset` 正确加载 `/home/datasets/swe_bench_verified.parquet`，500 行 | PASS |
+| 2.2 | 字段映射 | `tools_kwargs.reward.name` = `"swe_bench"`，`tools_kwargs.reward.metadata` 包含 repo/version/base_commit/test_patch/FAIL_TO_PASS/PASS_TO_PASS，`tools_kwargs.env` 包含 image + post_setup_cmd | PASS |
+| 2.3 | raw_prompt 构建 | prompt 为 list（直接使用）、str（包装为 user message）、其他类型（str 转换后包装）三种情况均正确 | PASS |
+| 2.4 | Tool parser 检测 | Qwen3.5-9B 自动检测为 `qwen3_coder` parser | PASS |
 
 ## Level 3：单样本推理（需 GPU + Docker + 模型 + 数据）
 

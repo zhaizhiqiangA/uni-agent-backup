@@ -27,37 +27,6 @@ logger = logging.getLogger(__name__)
 # Agent config loading
 # =====================================================================
 
-_FALLBACK_AGENT_CONFIG: dict[str, Any] = {
-    "env": {
-        "deployment": {
-            "type": "local",
-            "command": "/usr/bin/python3 -m swerex.server --auth-token {token}",
-            "timeout": 600,
-            "startup_timeout": 600,
-            "container_runtime": "docker",
-        },
-        "env_variables": {
-            "PIP_PROGRESS_BAR": "off",
-            "PIP_CACHE_DIR": "~/.cache/pip",
-            "PAGER": "cat",
-            "MANPAGER": "cat",
-            "LESS": "-R",
-            "TQDM_DISABLE": "1",
-            "GIT_PAGER": "cat",
-        },
-    },
-    "tools": [
-        {"name": "str_replace_editor"},
-        {"name": "execute_bash"},
-        {"name": "submit"},
-    ],
-    "interaction": {
-        "action_timeout": 300,
-        "max_turns": 100,
-        "timeout_budget": -1,
-    },
-}
-
 
 def load_agent_config(path: str) -> dict[str, Any]:
     """Load agent config from a YAML file (same format as white-box agent_config.yaml).
@@ -81,14 +50,6 @@ def _deep_merge(base: dict, override: dict) -> dict:
         else:
             result[key] = value
     return result
-
-
-def _resolve_agent_config(tools_kwargs: dict) -> dict[str, Any]:
-    """Merge agent_config from tools_kwargs over fallback defaults."""
-    agent_config = tools_kwargs.get("_agent_config", {})
-    if not agent_config:
-        return dict(_FALLBACK_AGENT_CONFIG)
-    return _deep_merge(_FALLBACK_AGENT_CONFIG, agent_config)
 
 
 # =====================================================================
@@ -131,7 +92,7 @@ async def agent_runner(
     ToolsManager for tool parsing and command conversion.
     """
     tools_kwargs = tools_kwargs or {}
-    agent_config = _resolve_agent_config(tools_kwargs)
+    agent_config = tools_kwargs.get("_agent_config", {})
     interaction_cfg = agent_config.get("interaction", {})
 
     messages = (

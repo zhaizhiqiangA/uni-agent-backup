@@ -34,15 +34,6 @@ def _config_get(config_obj, key: str, default=None):
     return getattr(config_obj, key, default)
 
 
-def _nested_get(config_obj, path: tuple[str, ...], default=None):
-    current = config_obj
-    for key in path:
-        current = _config_get(current, key, default)
-        if current is default:
-            return default
-    return current
-
-
 def _scalar_int(value) -> int:
     if isinstance(value, torch.Tensor):
         return int(value.reshape(-1)[0].item()) if value.numel() else 0
@@ -88,34 +79,20 @@ class SWERolloutAdapter:
         if model_path is None:
             raise ValueError("config.actor_rollout_ref.model.path is required")
 
-        trust_remote_code = _config_get(
-            config.actor_rollout_ref.model,
-            "trust_remote_code",
-            _config_get(_config_get(config, "data", {}), "trust_remote_code", True),
-        )
-        tokenizer = hf_tokenizer(model_path, trust_remote_code=trust_remote_code)
-        processor = hf_processor(model_path, trust_remote_code=trust_remote_code)
-
-        custom_chat_template = _config_get(config.actor_rollout_ref.model, "custom_chat_template")
-        if custom_chat_template:
-            tokenizer.chat_template = custom_chat_template
-            if processor is not None:
-                processor.chat_template = custom_chat_template
+        tokenizer = hf_tokenizer(model_path, trust_remote_code=True)
+        processor = hf_processor(model_path, trust_remote_code=True)
 
         rollout_cfg = config.actor_rollout_ref.rollout
-        agent_framework_cfg = _nested_get(rollout_cfg, ("custom", "agent_framework"), {})
+        agent_cfg = _config_get(rollout_cfg, "agent", {})
 
         # Detect tool parser
-        tool_parser_name = _config_get(agent_framework_cfg, "tool_parser_name")
-        if not tool_parser_name:
-            multi_turn_cfg = _config_get(rollout_cfg, "multi_turn", {})
-            tool_parser_name = _config_get(multi_turn_cfg, "format")
+        tool_parser_name = _config_get(agent_cfg, "tool_parser_name")
         if not tool_parser_name:
             tool_parser_name = detect_tool_parser(model_path)
         logger.info("Using tool_parser=%r", tool_parser_name)
 
-        gateway_count = _config_get(agent_framework_cfg, "gateway_count", None) or 1
-        completion_timeout = float(_config_get(agent_framework_cfg, "completion_timeout", 600.0))
+        gateway_count = _config_get(agent_cfg, "gateway_count", None) or 1
+        completion_timeout = float(_config_get(agent_cfg, "completion_timeout", 600.0))
 
         gateway_actor_kwargs = {
             "tokenizer": tokenizer,
@@ -138,10 +115,10 @@ class SWERolloutAdapter:
         val_kwargs = _config_get(rollout_cfg, "val_kwargs", {})
         instance.num_val_sessions = int(_config_get(val_kwargs, "n", instance.num_train_sessions))
 
-        # Load agent config from yaml (same format as white-box agent_config.yaml)
-        agent_config_path = _config_get(agent_framework_cfg, "agent_config_path")
-        instance.agent_cfg = load_agent_config(agent_config_path) if agent_config_path else {}
-        if instance.agent_cfg:
+        # Load agent config from yaml
+        agent_config_path = _config_get(agent_cfg, "agent_config_path")
+        instance.agent_yaml = load_agent_config(agent_config_path) if agent_config_path else {}
+        if instance.agent_yaml:
             logger.info("Loaded agent config from: %s", agent_config_path)
 
         instance.framework = OpenAICompatibleAgentFramework(
@@ -176,10 +153,10 @@ class SWERolloutAdapter:
         self.replay_buffer.add(partition_id, items)
 
         # Inject agent config into each sample's tools_kwargs
-        if self.agent_cfg:
+        if self.agent_yaml:
             tk_list = tu.get(prompts, "tools_kwargs")
             for i in range(len(tk_list)):
-                tk_list[i]["_agent_config"] = self.agent_cfg
+                tk_list[i]["_agent_config"] = self.agent_yaml
 
         stats = await self.framework.generate_sequences(
             prompts,
