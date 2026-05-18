@@ -62,14 +62,25 @@ def _create_agent_env(run_id: str, tools_kwargs: dict, agent_config: dict) -> Ag
     env_defaults = agent_config.get("env", {})
     env_override = tools_kwargs.get("env", {})
 
+    deployment_patch = {}
     if "image" in env_override and "deployment" not in env_override:
         env_override = dict(env_override)
-        env_override["deployment"] = {"image": env_override.pop("image")}
+        deployment_patch["image"] = env_override.pop("image")
     elif "image" in env_override:
         env_override = dict(env_override)
-        env_override["deployment"] = {"image": env_override.pop("image"), **env_override.pop("deployment", {})}
+        deployment_patch["image"] = env_override.pop("image")
+        deployment_patch.update(env_override.pop("deployment", {}))
+
+    # Support per-sample command override via env.command
+    if "command" in env_override:
+        env_override = dict(env_override)
+        deployment_patch["command"] = env_override.pop("command")
+
+    if deployment_patch:
+        env_override["deployment"] = deployment_patch
 
     env_config = _deep_merge(env_defaults, env_override)
+    print(f"[AGENT] merged env_config: {env_config}", flush=True)
     return AgentEnv(run_id=run_id, env_config=AgentEnvConfig(**env_config))
 
 

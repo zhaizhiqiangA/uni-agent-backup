@@ -135,24 +135,30 @@ def image_has_swe_rex(image: str, *, version: str, python_bin: str) -> bool:
         "installed = metadata.version('swe-rex'); "
         "raise SystemExit(0 if installed == sys.argv[1] else 1)"
     )
-    result = subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--entrypoint",
-            python_bin,
-            image,
-            "-c",
-            check_code,
-            version,
-        ],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return result.returncode == 0
+    # Check venv Python first, then fallback swerex-venv
+    for check_bin in [python_bin, "/opt/swerex-venv/bin/python"]:
+        result = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--entrypoint",
+                check_bin,
+                image,
+                "-c",
+                check_code,
+                version,
+            ],
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if result.returncode == 0:
+            return True
+    return False
+
+
 
 
 def install_swe_rex_into_image(
@@ -166,25 +172,47 @@ def install_swe_rex_into_image(
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="r2e_swe_rex_layer_") as tmpdir:
         dockerfile = Path(tmpdir) / "Dockerfile"
-        dockerfile.write_text(
-            "\n".join(
-                [
-                    f"FROM {image}",
-                    "ENV PIP_PROGRESS_BAR=off",
-                    "RUN set -eux; \\",
-                    f"    install_cmd='{python_bin} -m pip install --no-cache-dir -q swe-rex=={version}'; \\",
-                    f"    if command -v uv >/dev/null 2>&1; then install_cmd='uv pip install --python {python_bin} swe-rex=={version}'; fi; \\",
-                    '    attempt=1; until sh -c "$install_cmd"; do \\',
-                    '        if [ "$attempt" -ge 5 ]; then exit 1; fi; \\',
-                    '        sleep $((attempt * 10)); \\',
-                    '        attempt=$((attempt + 1)); \\',
-                    "    done; \\",
-                    f"    {python_bin} -c \"import swerex\"",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
+        pip_mirror = os.environ.get("R2E_GYM_PIP_MIRROR", "https://pypi.tuna.tsinghua.edu.cn/simple")
+        lines = [
+            f"FROM {image}",
+            "ENV PIP_PROGRESS_BAR=off",
+            f"ENV UV_INDEX_URL={pip_mirror}",
+            f"ENV PIP_INDEX_URL={pip_mirror}",
+            "",
+        ]
+        # Step 1: try venv Python if >= 3.10
+        lines += [
+            f"# Step 1: try installing swe-rex with venv Python ({python_bin})",
+            f"RUN if {python_bin} -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then \\",
+            f"      {python_bin} -m pip install --no-cache-dir swe-rex=={version}; \\",
+            f"    fi",
+            "",
+        ]
+        # Step 2: fallback — find system Python >= 3.10 and create dedicated venv
+        lines += [
+            "# Step 2: fallback to system Python >= 3.10 if venv Python is too old",
+            "RUN set -eux; \\",
+            f"    if ! {python_bin} -c 'import swerex' 2>/dev/null; then \\",
+            "      found=''; \\",
+            "      for py in python3.12 python3.11 python3.10; do \\",
+            '        if command -v "$py" >/dev/null 2>&1 && "$py" -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" 2>/dev/null; then \\',
+            '          found="$py"; break; \\',
+            "        fi; \\",
+            "      done; \\",
+            '      if [ -z "$found" ]; then \\',
+            '        echo "Installing python3.10 for swe-rex..."; \\',
+            "        apt-get update -qq && apt-get install -y -qq python3.10 python3.10-venv python3.10-dev; \\",
+            '        found="python3.10"; \\',
+            "      fi; \\",
+            '      echo "Using $found for swe-rex venv"; \\',
+            "      apt-get update -qq && apt-get install -y -qq ${found}-venv; \\",
+            "      $found -m venv /opt/swerex-venv; \\",
+            f"      /opt/swerex-venv/bin/pip install --no-cache-dir swe-rex=={version}; \\",
+            "      ln -sf /opt/swerex-venv/bin/python3 /usr/local/bin/swerex-python; \\",
+            "    fi",
+            "",
+        ]
+        dockerfile.write_text("\n".join(lines), encoding="utf-8")
 
         command = ["docker", "build", "-t", image]
         if docker_build_network:
@@ -550,8 +578,22 @@ touch .orange3_base_deps_ready
     )
 
 
-def dockerfile_content_for_repo(repo_name: str, dockerfile_path: Path) -> str:
+_MIRROR_SNIPPET = """\
+ENV UV_INDEX_URL={pip_mirror}
+ENV PIP_INDEX_URL={pip_mirror}
+ENV PIP_TRUSTED_HOST={pip_host}
+RUN sed -i 's|http://archive.ubuntu.com/ubuntu|{apt_mirror}|g; s|http://security.ubuntu.com/ubuntu|{apt_mirror}|g' /etc/apt/sources.list 2>/dev/null || true
+"""
+
+
+def dockerfile_content_for_repo(repo_name: str, dockerfile_path: Path, *, pip_mirror: str | None = None, apt_mirror: str | None = None) -> str:
     content = dockerfile_path.read_text(encoding="utf-8")
+    if pip_mirror:
+        from urllib.parse import urlparse
+        pip_host = urlparse(pip_mirror).hostname
+        apt_m = apt_mirror or "http://mirrors.tuna.tsinghua.edu.cn/ubuntu"
+        mirror_block = _MIRROR_SNIPPET.format(pip_mirror=pip_mirror, pip_host=pip_host, apt_mirror=apt_m)
+        content = content.replace("FROM ubuntu:22.04\n", "FROM ubuntu:22.04\n" + mirror_block, 1)
     content = content.replace("\nARG OLD_COMMIT\n\n", "\n\n")
     content = content.replace("\nRUN git checkout $OLD_COMMIT", "\nARG OLD_COMMIT\nRUN git checkout $OLD_COMMIT")
     if repo_name == "orange3":
@@ -571,7 +613,7 @@ def dockerfile_content_for_repo(repo_name: str, dockerfile_path: Path) -> str:
     return content.rstrip() + "\n\nCOPY post_copy_fixes.sh /post_copy_fixes.sh\nRUN bash /post_copy_fixes.sh\n"
 
 
-def prepare_build_context(row: dict[str, Any], build_dir: Path) -> ParsedCommit:
+def prepare_build_context(row: dict[str, Any], build_dir: Path, *, pip_mirror: str | None = None, apt_mirror: str | None = None) -> ParsedCommit:
     repo_name = row["repo_name"]
     parsed_commit = parse_commit(row)
     dockerfile_path = R2EGYM_BASE_DOCKERFILES_DIR / f"Dockerfile.{repo_name}"
@@ -581,7 +623,7 @@ def prepare_build_context(row: dict[str, Any], build_dir: Path) -> ParsedCommit:
     if not install_path.exists() and repo_name != "sympy":
         raise FileNotFoundError(f"R2E-Gym install script not found for repo {repo_name}: {install_path}")
 
-    (build_dir / "Dockerfile").write_text(dockerfile_content_for_repo(repo_name, dockerfile_path), encoding="utf-8")
+    (build_dir / "Dockerfile").write_text(dockerfile_content_for_repo(repo_name, dockerfile_path, pip_mirror=pip_mirror, apt_mirror=apt_mirror), encoding="utf-8")
     write_post_copy_fixes(build_dir)
     if repo_name == "orange3":
         write_orange3_install_script(build_dir)
@@ -687,6 +729,9 @@ def main() -> int:
     parser.add_argument("--build-no-proxy", default=os.environ.get("R2E_GYM_BUILD_NO_PROXY", "localhost,127.0.0.1"), help="Optional no_proxy passed as Docker build args.")
     parser.add_argument("--swe-rex-version", default=DEFAULT_SWE_REX_VERSION, help="Version of swe-rex to preinstall into each sandbox image.")
     parser.add_argument("--skip-swe-rex-install", action="store_true", help="Do not verify or install swe-rex in the final sandbox images.")
+    parser.add_argument("--pip-mirror", default=os.environ.get("R2E_GYM_PIP_MIRROR", "https://pypi.tuna.tsinghua.edu.cn/simple"), help="pip/uv index URL for faster downloads.")
+    parser.add_argument("--apt-mirror", default=os.environ.get("R2E_GYM_APT_MIRROR", "http://mirrors.tuna.tsinghua.edu.cn/ubuntu"), help="Ubuntu apt mirror URL.")
+    parser.add_argument("--no-mirror", action="store_true", help="Disable mirror injection (use default sources).")
     parser.add_argument("--dry-run", action="store_true", help="Print selected instances without building.")
     args = parser.parse_args()
 
@@ -733,7 +778,11 @@ def main() -> int:
         try:
             with tempfile.TemporaryDirectory(prefix=f"r2e_gym_{instance_id}_") as tmpdir:
                 build_dir = Path(tmpdir)
-                parsed_commit = prepare_build_context(row, build_dir)
+                parsed_commit = prepare_build_context(
+                    row, build_dir,
+                    pip_mirror=None if args.no_mirror else args.pip_mirror,
+                    apt_mirror=None if args.no_mirror else args.apt_mirror,
+                )
                 docker_build(
                     image=image,
                     build_dir=build_dir,

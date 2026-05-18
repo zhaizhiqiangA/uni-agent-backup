@@ -12,7 +12,7 @@ import os
 from uni_agent.blackbox.framework.types import SessionRewardContext
 from uni_agent.interaction.env import AgentEnv
 
-from examples.swe_agent_blackbox.utils import pop_session
+from examples.swe_agent_blackbox.utils import _active_sessions, pop_session
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,8 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
         entry = pop_session(trajectory.session_id)
         if entry is None:
             logger.warning("No session entry for trajectory %s", trajectory.session_id)
+            print(f"[REWARD] ERROR: no session entry for {trajectory.session_id}", flush=True)
+            print(f"[REWARD] Active sessions: {list(_active_sessions.keys())}", flush=True)
             scores.append(0.0)
             continue
 
@@ -56,20 +58,27 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
         data_source = metadata.get("data_source", "unknown")
         reward_model = metadata.get("reward_model", {})
 
+        print(f"[REWARD] data_source={data_source}, reward_model keys={list(reward_model.keys()) if isinstance(reward_model, dict) else type(reward_model)}", flush=True)
+
         try:
             spec_cls = _get_spec_class(data_source)
             if spec_cls is None:
                 logger.warning("Unknown data_source: %s", data_source)
+                print(f"[REWARD] ERROR: unknown data_source '{data_source}', available: {list(_SPEC_CLASSES.keys())}", flush=True)
                 scores.append(0.0)
                 continue
 
+            spec_metadata = reward_model.get("ground_truth", reward_model)
+            print(f"[REWARD] spec_cls={spec_cls.__name__}, metadata keys={list(spec_metadata.keys()) if isinstance(spec_metadata, dict) else type(spec_metadata)}", flush=True)
             spec = spec_cls(
                 run_id=f"swe_bb_{trajectory.session_id}",
-                metadata=reward_model.get("ground_truth", reward_model),
+                metadata=spec_metadata,
                 env=env,
                 eval_timeout=eval_timeout,
             )
+            print(f"[REWARD] calling compute_reward...", flush=True)
             resolved, result = await spec.compute_reward()
+            print(f"[REWARD] compute_reward result: resolved={resolved}, eval_completed={result.get('eval_completed')}", flush=True)
             scores.append(1.0 if resolved else 0.0)
         except Exception as e:
             logger.error("Failed to evaluate: %s", e)

@@ -25,11 +25,14 @@ def _remap_image_to_local(image_name: str) -> str:
 
     If the image name does not match the remote-registry pattern, return as-is.
     """
-    # Remote names contain a registry prefix (e.g. "xxx.cr.volces.com/...")
-    # and use "_1776_" where local names use "__".
+    # Only remap if the first path segment looks like a registry (contains '.')
+    # e.g. "enterprise-public-cn-beijing.cr.volces.com/sweb.eval.x86_64..." → remap
+    # e.g. "r2e-gym-subset/2d9617bd0c:latest" → keep as-is
     parts = image_name.split("/")
-    # Take the last component (strip registry namespace)
-    basename = parts[-1] if len(parts) > 1 else image_name
+    if len(parts) > 1 and "." in parts[0]:
+        basename = parts[-1]
+    else:
+        basename = image_name
     # Replace _1776_ with __ to get local naming convention
     basename = basename.replace("_1776_", "__")
     # Always use :latest tag for local images
@@ -74,7 +77,7 @@ def load_swe_dataset(
     max_samples:
         Maximum number of samples to return. ``-1`` means no limit.
     """
-    from datasets import load_dataset
+    import pyarrow.parquet as pq
 
     if isinstance(data_path, list):
         paths = [os.path.expanduser(p) for p in data_path]
@@ -82,7 +85,13 @@ def load_swe_dataset(
         paths = os.path.expanduser(data_path)
 
     logger.info("Loading dataset from: %s", data_path)
-    samples = load_dataset("parquet", data_files=paths, split="train").to_list()
+    if isinstance(paths, list):
+        tables = [pq.read_table(p) for p in paths]
+        import pyarrow as pa
+        table = pa.concat_tables(tables)
+    else:
+        table = pq.read_table(paths)
+    samples = table.to_pylist()
 
     for i, sample in enumerate(samples):
         samples[i] = _remap_sample_images(sample)

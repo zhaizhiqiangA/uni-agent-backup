@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13 | 最后更新：2025-05-18
+> 创建日期：2025-05-13 | 最后更新：2025-05-18 (Level 3 ALL PASS)
 
 ---
 
@@ -35,9 +35,9 @@
 | 3.2 | 工具安装 | execute_bash / str_replace_editor / submit 三个工具安装成功 | PASS（通过 ToolsManager schema 传递） |
 | 3.3 | Agent 单轮交互 | 通过 gateway 调用 LLM，正确解析 tool_call，执行 bash，返回 observation | PASS |
 | 3.4 | Agent 多轮完整循环 | 从 prompt 到 submit/timeout 的完整多轮交互，session 正确注册到 store | PASS（24步，timeout 退出） |
-| 3.5 | SWE-bench 评估 | reward_fn 能从 store 取出 env，执行 eval script，正确判定 resolved | 待验证（分数为0，需排查 session_id 匹配 / reward_fn 逻辑） |
-| 3.6 | R2E-Gym 评估 | reward_fn 能执行 run_tests.sh，正确解析并对比 expected_output_json | 待验证（镜像构建中） |
-| 3.7 | Env 生命周期 | 成功时 reward_fn 关闭 env；异常时 agent_runner 关闭 env，无泄漏 | 待验证 |
+| 3.5 | SWE-bench 评估 | reward_fn 能从 store 取出 env，执行 eval script，正确判定 resolved | PASS（21步交互，eval_completed=True，resolved=False 因 agent 未修复 issue） |
+| 3.6 | R2E-Gym 评估 | reward_fn 能执行 run_tests.sh，正确解析并对比 expected_output_json | PASS（48步交互，eval_completed=True，resolved=False 因 agent 未修复 issue） |
+| 3.7 | Env 生命周期 | 成功时 reward_fn 关闭 env；异常时 agent_runner 关闭 env，无泄漏 | PASS（reward_fn 评估后 env 自动关闭，无残留容器） |
 
 ### Level 3 修复的 Bug
 
@@ -50,6 +50,10 @@
 | agent_config.yaml 多余的 pip install | `config/agent_config.yaml` | 移除 `pip install swe-rex`（本地镜像已预装） |
 | verl basicConfig 覆盖日志配置 | `parallel_infer.py` | `logging.basicConfig(force=True)` |
 | DataProto 构造方式不兼容 | `parallel_infer.py` | 改用 TensorDict + assign_non_tensor_stack |
+| datasets 加载 parquet schema 不兼容 | `dataset.py` | 改用 pyarrow 直接加载 |
+| 镜像名映射误截本地 repo 前缀 | `dataset.py` | `_remap_image_to_local` 只对含 `.` 的 registry 前缀做截取 |
+| R2E-Gym 镜像 venv Python<3.10 无法装 swe-rex | `build_r2e_gym_sandbox_images.py` | fallback 到系统 Python >=3.10 创建独立 `/opt/swerex-venv` |
+| `_create_agent_env` 不支持 per-sample command | `uniagent_swe_agent_runner.py` | 支持 `env.command` 合并到 `deployment.command` |
 
 ## Level 4：多样本并行推理（需 GPU + Docker + 模型 + 数据）
 
