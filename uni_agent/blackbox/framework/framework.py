@@ -264,15 +264,20 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         runner_kwargs: dict[str, object] | None = None,
     ) -> tuple[list[Trajectory], dict[str, object]]:
         session_id = session_id or self._build_session_id(prompts=prompts, sample_index=sample_index)
+        logger.info("[DEBUG] _run_session: sample=%d session_index=%d session_id=%s", sample_index, session_index, session_id)
         sample_fields = self._extract_sample_fields(prompts=prompts, sample_index=sample_index)
+        logger.info("[DEBUG] _run_session: calling create_session...")
         session = await self.session_runtime.create_session(session_id)
+        logger.info("[DEBUG] _run_session: session created, base_url=%s", session.base_url)
         try:
+            logger.info("[DEBUG] _run_session: calling agent_runner...")
             await self.agent_runner(
                 raw_prompt=raw_prompt,
                 session=session,
                 sample_index=sample_index,
                 **(runner_kwargs or {}),
             )
+            logger.info("[DEBUG] _run_session: agent_runner completed")
             if self.wait_for_completion_after_agent_run:
                 await self.session_runtime.wait_for_completion(session_id, timeout=self.completion_timeout)
             session_trajectories = await self.session_runtime.finalize_session(session_id)

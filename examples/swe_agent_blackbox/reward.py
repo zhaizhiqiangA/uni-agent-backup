@@ -41,8 +41,10 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
     """
     eval_timeout = int(os.environ.get("SWE_AGENT_EVAL_TIMEOUT", "600"))
 
+    print(f"[REWARD] reward_fn called, {len(ctx.trajectories)} trajectories", flush=True)
     scores: list[float] = []
     for trajectory in ctx.trajectories:
+        print(f"[REWARD] trajectory session_id={trajectory.session_id}", flush=True)
         entry = pop_session(trajectory.session_id)
         if entry is None:
             logger.warning("No session entry for trajectory %s", trajectory.session_id)

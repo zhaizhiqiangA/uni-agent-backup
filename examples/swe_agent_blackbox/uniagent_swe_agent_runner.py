@@ -94,16 +94,20 @@ async def agent_runner(
     tools_kwargs = tools_kwargs or {}
     agent_config = tools_kwargs.get("_agent_config", {})
     interaction_cfg = agent_config.get("interaction", {})
+    print(f"[AGENT] agent_runner called, sample_index={sample_index}", flush=True)
 
     messages = (
         list(raw_prompt) if isinstance(raw_prompt, list)
         else [{"role": "user", "content": raw_prompt}] if isinstance(raw_prompt, str)
         else [{"role": "user", "content": str(raw_prompt)}]
     )
+    print(f"[AGENT] messages prepared, {len(messages)} messages", flush=True)
 
     env = _create_agent_env(f"swe_bb_{sample_index}", tools_kwargs, agent_config)
+    print(f"[AGENT] env created, starting...", flush=True)
     try:
         await env.start()
+        print("[AGENT] env started!", flush=True)
 
         # Model: OpenAI-compatible client pointing at the gateway
         model = OpenAICompatibleChatModel(
@@ -134,7 +138,15 @@ async def agent_runner(
             max_turns=interaction_cfg.get("max_turns", 100),
         )
 
-        await interaction.run()
+        result = await interaction.run()
+        trajectory = result.get("trajectory", [])
+        print(f"[AGENT] interaction finished, {len(trajectory)} steps", flush=True)
+        for i, step in enumerate(trajectory):
+            print(
+                f"[AGENT] step {step.step_idx}: exit_reason={step.exit_reason}, "
+                f"done={step.done}, action={step.action[:80] if step.action else 'N/A'}",
+                flush=True,
+            )
 
         # Store env for reward_fn. Do NOT close env here.
         reward_config = tools_kwargs.get("reward", {})

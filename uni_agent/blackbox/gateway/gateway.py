@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from uni_agent.blackbox.framework.types import SessionHandle, Trajectory
 from uni_agent.blackbox.gateway.types import GatewaySessionState, SessionPhase, TrajectoryBuffer
 from verl.experimental.agent_loop.tool_parser import ToolParser
+from verl.tools.schemas import OpenAIFunctionToolSchema
 from verl.utils.chat_template import apply_chat_template as _apply_chat_template, initialize_system_prompt
 from verl.utils.tokenizer import normalize_token_ids
 from verl.workers.rollout.utils import run_uvicorn
@@ -463,7 +464,8 @@ class _GatewayActor:
             finish_reason: "tool_calls" when tool calls are present, else stop_reason or "stop".
         """
         if self._tool_parser is not None and tools:
-            content, function_calls = await self._tool_parser.extract_tool_calls(response_ids)
+            parsed_tools = [OpenAIFunctionToolSchema(**schema) for schema in tools]
+            content, function_calls = await self._tool_parser.extract_tool_calls(response_ids, parsed_tools)
             if function_calls:
                 tool_calls = [
                     {

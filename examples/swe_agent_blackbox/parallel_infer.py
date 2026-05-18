@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import ray
@@ -40,6 +41,7 @@ from examples.swe_agent_blackbox.reward import reward_fn
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=os.getenv("VERL_LOGGING_LEVEL", "INFO"),
+    force=True,
 )
 logger = logging.getLogger(__name__)
 
@@ -130,12 +132,10 @@ def run_inference(
         agent_runner=agent_runner,
         reward_fn=reward_fn,
         pad_token_id=0,
-        wait_for_completion_after_agent_run=True,
-        completion_timeout=completion_timeout,
+        wait_for_completion_after_agent_run=False,
     )
 
     # 6. Build batch data and run
-    # Same DataProto construction as white-box (examples/agent_interaction/parallel_infer.py)
     _tools_kwargs_list = []
     for sample in samples:
         tk = (sample.get("extra_info") or {}).get("tools_kwargs", {})
@@ -143,17 +143,20 @@ def run_inference(
             tk["_agent_config"] = agent_cfg
         _tools_kwargs_list.append(tk)
 
-    batch = DataProto(
-        non_tensor_batch={
-            "raw_prompt": np.array([sample["prompt"] for sample in samples], dtype=object),
-            "tools_kwargs": np.array(_tools_kwargs_list, dtype=object),
-        },
-        meta_info={},
-    ).repeat(n)
+    from tensordict import TensorDict
+    from verl.utils import tensordict_utils as _tu
+
+    raw_prompts = [sample["prompt"] for sample in samples]
+    uids = [str(uuid4()) for _ in samples]
+    td = TensorDict({"uid": uids}, batch_size=[len(samples)])
+    _tu.assign_non_tensor_stack(td, "raw_prompt", raw_prompts)
+    _tu.assign_non_tensor_stack(td, "tools_kwargs", _tools_kwargs_list)
+
+    batch = DataProto(batch=td, meta_info={}).repeat(n)
 
     size_divisor = gateway_count
     batch_padded, pad_size = pad_dataproto_to_divisor(batch, size_divisor)
-    logger.info("Starting %d agent session(s)...", batch_padded.batch.size(0))
+    logger.info("Starting %d agent session(s)...", len(batch_padded))
 
     _tq_store: dict[str, Any] = {}
 
@@ -167,16 +170,24 @@ def run_inference(
     _tq_mock.async_kv_put = _dummy_kv_put
     _tq_mock.async_kv_batch_put = _dummy_kv_batch_put
 
-    @auto_await
     async def _generate():
-        return await framework.generate_sequences(
-            batch_padded.batch,
-            global_steps=0,
-            partition_id="inference",
-            num_sessions=n,
-        )
+        logger.info("[DEBUG] About to call framework.generate_sequences...")
+        try:
+            result = await framework.generate_sequences(
+                batch_padded.batch,
+                global_steps=0,
+                partition_id="inference",
+                num_sessions=n,
+            )
+            logger.info("[DEBUG] framework.generate_sequences returned: %s", result)
+            return result
+        except Exception as e:
+            logger.error("[DEBUG] framework.generate_sequences failed: %s", e, exc_info=True)
+            raise
 
-    stats = _generate()
+    logger.info("[DEBUG] Calling asyncio.run(_generate)...")
+    stats = asyncio.run(_generate())
+    logger.info("[DEBUG] asyncio.run completed.")
 
     # 7. Collect scores
     per_sample_scores = [0.0] * len(samples)

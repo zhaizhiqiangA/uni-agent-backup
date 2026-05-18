@@ -246,7 +246,6 @@ class OpenAICompatibleChatModel:
                 }
                 if last_tool_call is not None:
                     tool_message["tool_call_id"] = last_tool_call["id"]
-                    tool_message["name"] = last_tool_call["function"]["name"]
                 api_messages.append(tool_message)
             else:
                 api_messages.append(dict(message))
