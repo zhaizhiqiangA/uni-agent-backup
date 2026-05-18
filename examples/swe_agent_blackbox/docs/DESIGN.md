@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.2 | 最后更新：2025-05-14
+> 版本：v1.3 | 最后更新：2025-05-18
 
 ## 1. 概述
 
@@ -57,7 +57,7 @@
 | Reward 逻辑 | 参考白盒实现 | 经过验证，与白盒结果可对比 |
 | Env 生命周期 | agent_runner 创建保持存活，reward_fn 评估后关闭 | 支持 reward_fn 中的沙箱测试评估 |
 | 交互行为 | 对齐白盒 Interaction.step() | timeout_budget、TerminalNotAliveError、finish/submit 检测 |
-| 数据集 | 纯工具函数，只做加载和截断 | 对齐白盒，字段映射在使用时做 |
+| 数据集 | 纯工具函数，加载+镜像名映射 | 远程镜像名自动映射为本地预构建镜像 |
 | 训练集成 | agent_loop_manager_class 配置 | verl main_ppo_sync 原生支持 |
 
 ### 2.3 Session Store 模式
@@ -171,8 +171,12 @@ examples/swe_agent_blackbox/
 
 ### 3.5 dataset
 
-**纯工具函数**，不继承任何基类，不做字段预处理（对齐白盒）：
+**纯工具函数**，不继承任何基类：
 - `load_swe_dataset(data_path, max_samples)` → 加载 parquet、截断、返回原始样本
+- `_remap_image_to_local(image_name)` → 将远程 registry 镜像名转换为本地预构建镜像名
+- `_remap_sample_images(sample)` → 对每个样本的 `extra_info.tools_kwargs.env.image` 执行映射
+
+**镜像名映射**：数据预处理时如果使用 `DEPLOYMENT=vefaas`（默认），镜像名指向远程 registry（如 `enterprise-public-cn-beijing.cr.volces.com/swe-bench-verified/sweb.eval.x86_64.astropy_1776_astropy-12907:v2`）。加载时自动映射为本地格式（`sweb.eval.x86_64.astropy__astropy-12907:latest`），确保使用已预装 swe-rex 的本地镜像。
 
 ---
 

@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13 | 最后更新：2025-05-14
+> 创建日期：2025-05-13 | 最后更新：2025-05-18
 
 ---
 
@@ -27,15 +27,29 @@
 
 ## Level 3：单样本推理（需 GPU + Docker + 模型 + 数据）
 
+测试环境：Qwen3.5-9B, TP=2, SWE-bench Verified, `sweb.eval.x86_64.astropy__astropy-12907:latest`
+
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
-| 3.1 | Env 创建与启动 | AgentEnv 能成功创建 Docker 容器并启动 swerex 服务 | 待验证 |
-| 3.2 | 工具安装 | execute_bash / str_replace_editor / submit 三个工具安装成功 | 待验证 |
-| 3.3 | Agent 单轮交互 | 通过 gateway 调用 LLM，正确解析 tool_call，执行 bash，返回 observation | 待验证 |
-| 3.4 | Agent 多轮完整循环 | 从 prompt 到 submit 的完整多轮交互，session 正确注册到 store | 待验证 |
-| 3.5 | SWE-bench 评估 | reward_fn 能从 store 取出 env，执行 eval script，正确判定 resolved | 待验证 |
-| 3.6 | R2E-Gym 评估 | reward_fn 能执行 run_tests.sh，正确解析并对比 expected_output_json | 待验证 |
+| 3.1 | Env 创建与启动 | AgentEnv 能成功创建 Docker 容器并启动 swerex 服务 | PASS |
+| 3.2 | 工具安装 | execute_bash / str_replace_editor / submit 三个工具安装成功 | PASS（通过 ToolsManager schema 传递） |
+| 3.3 | Agent 单轮交互 | 通过 gateway 调用 LLM，正确解析 tool_call，执行 bash，返回 observation | PASS |
+| 3.4 | Agent 多轮完整循环 | 从 prompt 到 submit/timeout 的完整多轮交互，session 正确注册到 store | PASS（24步，timeout 退出） |
+| 3.5 | SWE-bench 评估 | reward_fn 能从 store 取出 env，执行 eval script，正确判定 resolved | 待验证（分数为0，需排查 session_id 匹配 / reward_fn 逻辑） |
+| 3.6 | R2E-Gym 评估 | reward_fn 能执行 run_tests.sh，正确解析并对比 expected_output_json | 待验证（镜像构建中） |
 | 3.7 | Env 生命周期 | 成功时 reward_fn 关闭 env；异常时 agent_runner 关闭 env，无泄漏 | 待验证 |
+
+### Level 3 修复的 Bug
+
+| Bug | 文件 | 修复 |
+|-----|------|------|
+| gateway 未将 tools 传给 tool_parser | `uni_agent/blackbox/gateway/gateway.py` | `_decode_response` 中将 `tools` 转为 `OpenAIFunctionToolSchema` 后传给 `extract_tool_calls` |
+| tool message 带 name 字段被 gateway 拒绝 | `uni_agent/interaction/model.py` | 移除 `tool_message["name"]` |
+| 推理卡在 wait_for_completion | `examples/swe_agent_blackbox/parallel_infer.py` | 设 `wait_for_completion_after_agent_run=False` |
+| 远程镜像名未映射到本地 | `examples/swe_agent_blackbox/dataset.py` | 添加 `_remap_image_to_local` 自动映射 |
+| agent_config.yaml 多余的 pip install | `config/agent_config.yaml` | 移除 `pip install swe-rex`（本地镜像已预装） |
+| verl basicConfig 覆盖日志配置 | `parallel_infer.py` | `logging.basicConfig(force=True)` |
+| DataProto 构造方式不兼容 | `parallel_infer.py` | 改用 TensorDict + assign_non_tensor_stack |
 
 ## Level 4：多样本并行推理（需 GPU + Docker + 模型 + 数据）
 

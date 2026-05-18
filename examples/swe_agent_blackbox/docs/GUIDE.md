@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 执行指南
 
-> 版本：v1.2 | 最后更新：2025-05-14
+> 版本：v1.3 | 最后更新：2025-05-18
 
 ---
 
@@ -42,7 +42,40 @@ docker --version
 ### 1.3 Docker 镜像
 
 SWE-bench/R2E-Gym 评估需要预构建的 Docker 镜像，镜像中包含目标仓库的 conda 环境和依赖。
-具体镜像名称由数据集中的 `env_image` 字段指定，或由 `swebench` 的 harness 自动拉取。
+
+**SWE-bench 镜像构建**：
+```bash
+# 构建沙箱镜像（含 swe-rex 安装）
+python examples/agent_env/build_swe_sandbox_images.py \
+    --dataset-dir ~/dataset/SWE-bench_Verified \
+    --max-instances 10
+```
+
+**R2E-Gym 镜像构建**：
+```bash
+# 安装 r2e-gym（数据预处理和镜像构建需要）
+pip install -e /path/to/R2E-Gym
+
+# 构建沙箱镜像
+python examples/agent_env/build_r2e_gym_sandbox_images.py \
+    --dataset-dir ~/dataset/r2e-gym-subset-filtered \
+    --max-instances 10
+```
+
+**数据集预处理**（生成带本地镜像名的 parquet）：
+```bash
+# SWE-bench
+DEPLOYMENT=local python examples/data_preprocess/swe_bench_verified.py \
+    --dataset-dir ~/dataset/SWE-bench_Verified \
+    --max-instances 100
+
+# R2E-Gym
+DEPLOYMENT=local python examples/data_preprocess/r2e_gym_subset_filtered.py \
+    --dataset-dir ~/dataset/r2e-gym-subset-filtered \
+    --max-instances 100
+```
+
+注意：`dataset.py` 加载时会自动将远程 registry 镜像名映射为本地格式，无需手动处理。
 
 ---
 
@@ -283,9 +316,13 @@ python examples/swe_agent_blackbox/train.py \
 | 问题 | 可能原因 | 解决方式 |
 |------|----------|----------|
 | `Docker: not found` | 未安装 Docker | 安装 Docker 并确保当前用户有权限 |
-| `swerex.server 启动失败` | Docker 镜像不存在 | 检查镜像是否已拉取/构建 |
+| `swerex.server 启动失败` | Docker 镜像不存在或 Python 版本不满足 swe-rex >=3.10 | 使用 `build_swe_sandbox_images.py` 构建本地镜像（已预装 swe-rex） |
 | `tool_parser=None` | 模型不支持工具调用 | 使用支持 function calling 的模型 |
 | `Session entry not found` | agent_runner 异常导致 env 未注册 | 检查 agent_runner 日志 |
 | `Eval timeout` | 测试脚本执行超时 | 增大 `SWE_AGENT_EVAL_TIMEOUT` |
 | `All rollouts failed` | LLM 服务或 Gateway 启动失败 | 检查 vLLM/SGLang 服务状态 |
 | `OOM during training` | response_length 过大 | 减小 `data.max_response_length` |
+| `message.name is not supported` | gateway 不支持 tool message 的 name 字段 | 已修复：`model.py` 不再附加 name 字段 |
+| 日志不打印 INFO 级别 | verl 的 `DataProto` import 先执行了 `basicConfig` | 已修复：`parallel_infer.py` 使用 `force=True` |
+| `TypeError: 'NoneType' object is not iterable` | gateway 未将 tools 传给 tool_parser | 已修复：`gateway.py` 正确传递 parsed_tools |
+| 推理卡住无输出 | `wait_for_completion_after_agent_run=True` 但无人调用 complete | 已修复：推理场景设为 `False` |
