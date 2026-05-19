@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import ray
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -58,13 +59,11 @@ def _validate_tool_calls(tool_calls: Any) -> None:
 def _normalize_message(message: Any) -> dict[str, Any]:
     """Normalize a single message: validate structure, coerce types, filter to known fields.
 
-    Constructs a new dict with only role/content/tool_calls/tool_call_id.
+    Constructs a new dict with only role/content/tool_calls/tool_call_id/name.
     This ensures prefix comparison is not affected by extraneous fields.
     """
     if not isinstance(message, dict):
         raise MalformedRequestError("messages entries must be objects")
-    if "name" in message:
-        raise MalformedRequestError("message.name is not supported in PR1")
 
     role = message.get("role")
     if not isinstance(role, str) or not role:
@@ -79,6 +78,8 @@ def _normalize_message(message: Any) -> dict[str, Any]:
         normalized["tool_calls"] = list(message["tool_calls"])
     if "tool_call_id" in message:
         normalized["tool_call_id"] = str(message["tool_call_id"])
+    if "name" in message:
+        normalized["name"] = str(message["name"])
     return normalized
 
 
