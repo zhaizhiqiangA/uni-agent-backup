@@ -116,6 +116,13 @@ async def agent_runner(
 
     env = _create_agent_env(f"swe_bb_{sample_index}", tools_kwargs, agent_config)
     print(f"[AGENT] env created, starting...", flush=True)
+
+    reward_config = tools_kwargs.get("reward", {})
+    metadata = {
+        "data_source": reward_config.get("name", "unknown"),
+        "reward_model": reward_config.get("metadata", {}),
+    }
+
     try:
         await env.start()
         print("[AGENT] env started!", flush=True)
@@ -160,17 +167,18 @@ async def agent_runner(
             )
 
         # Store env for reward_fn. Do NOT close env here.
-        reward_config = tools_kwargs.get("reward", {})
-        metadata = {
-            "data_source": reward_config.get("name", "unknown"),
-            "reward_model": reward_config.get("metadata", {}),
-        }
         register_session(session.session_id, env, "", metadata)
         logger.info("Agent done for sample %d", sample_index)
 
-    except Exception:
+    except Exception as e:
+        logger.warning("Agent runner failed for sample %d: %s", sample_index, e)
+        print(f"[AGENT] FAILED sample {sample_index}: {e}", flush=True)
+        # Close env on failure — no evaluation needed
         try:
             await env.close()
         except Exception:
             pass
-        raise
+        # Register with _failed flag so framework counts this as a completed
+        # session (not a crash).  reward_fn will see _failed and return 0.0.
+        metadata["_failed"] = True
+        register_session(session.session_id, env=None, submission="", metadata=metadata)

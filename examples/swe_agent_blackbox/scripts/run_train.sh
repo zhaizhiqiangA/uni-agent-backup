@@ -33,6 +33,11 @@ export SWE_AGENT_EVAL_TIMEOUT="${SWE_AGENT_EVAL_TIMEOUT:-600}"
 # ── Logging ──────────────────────────────────────────────────────────────
 export VERL_LOGGING_LEVEL="${VERL_LOGGING_LEVEL:-INFO}"
 
+# ── TQ nested readback fix ───────────────────────────────────────────────
+# Ensures sequence fields (input_ids, etc.) are restored as nested tensors
+# after TQ round-trip, required by FSDP no-padding mode.
+export VERL_FORCE_TQ_NESTED_READBACK="${VERL_FORCE_TQ_NESTED_READBACK:-1}"
+
 echo "=== SWE-Agent Blackbox Training ==="
 echo "Model:     ${MODEL_PATH}"
 echo "Train:     ${TRAIN_DATA}"

@@ -569,13 +569,49 @@ class _GatewayActor:
                     allowed_request_sampling_param_keys=self._allowed_request_sampling_param_keys,
                 )
 
-            output = await self._backend.generate(
-                request_id=session_id,
-                prompt_ids=generation_context_ids,
-                sampling_params=sampling_params,
-                image_data=image_data,
-                video_data=video_data,
-            )
+            try:
+                output = await self._backend.generate(
+                    request_id=session_id,
+                    prompt_ids=generation_context_ids,
+                    sampling_params=sampling_params,
+                    image_data=image_data,
+                    video_data=video_data,
+                )
+            except Exception as generate_err:
+                # vLLM generation failed (e.g. prompt exceeds max_model_len).
+                # Save trajectories collected so far, then return a fallback
+                # response so the agent loop can exit gracefully.
+                logger.warning(
+                    "Generation failed for session %s: %s — saving %d prior trajectories",
+                    session_id, generate_err, len(session.trajectories),
+                )
+                async with session.request_lock:
+                    if materialized_trajectory is not None:
+                        session.trajectories.append(materialized_trajectory)
+                        session.next_trajectory_id = next_trajectory_id
+                    self._materialize_active_trajectory(session)
+                    self._touch_session(session)
+                return JSONResponse(
+                    {
+                        "id": f"chatcmpl-{uuid4().hex}",
+                        "object": "chat.completion",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": f"[generation error: {generate_err}]",
+                                },
+                                "finish_reason": "error",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": len(generation_context_ids),
+                            "completion_tokens": 0,
+                            "total_tokens": len(generation_context_ids),
+                        },
+                    }
+                )
 
             response_ids = list(output.token_ids)
             active_trajectory.response_ids.extend(response_ids)

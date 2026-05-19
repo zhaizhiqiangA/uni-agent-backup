@@ -2,7 +2,7 @@
 
   interaction:
     action_timeout: 300
-    max_turns: 100
+    max_turns: 3
 
   env:
     deployment:

@@ -1,27 +1,14 @@
 # PPO trainer config for the blackbox SWE-agent recipe.
-# Composes verl's base configs with SWE-agent specific overrides.
-#
-# Uses SWERolloutAdapter via agent_loop_manager_class
-# to run agent sessions through the gateway.
-
-defaults:
-  - model_engine: dp
-  - actor@actor_rollout_ref.actor: ${model_engine}_actor
-  - data@data: legacy_data
-  - ref@actor_rollout_ref.ref: ${model_engine}_ref
-  - rollout@actor_rollout_ref.rollout: rollout
-  - model@actor_rollout_ref.model: hf_model
-  - critic@critic: ${model_engine}_critic
-  - model@critic.model: hf_model
-  - legacy_reward_impl
-  - reward@reward: reward
-  - algorithm@algorithm.rollout_correction: rollout_correction
-  - distillation@distillation: distillation
-  - _self_
+# Inherits verl's full base ppo_trainer config, overrides only what's needed.
+# Follows the same pattern as deepeyes_with_gateway.
 
 hydra:
   searchpath:
     - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - _self_
 
 actor_rollout_ref:
   hybrid_engine: true
@@ -50,9 +37,13 @@ actor_rollout_ref:
 
     agent:
       num_workers: 8
-      gateway_count: 1
       agent_loop_manager_class: examples.swe_agent_blackbox.trainer_adapter.SWERolloutAdapter
-      agent_config_path: examples/swe_agent_blackbox/config/agent_config.yaml
+
+    custom:
+      agent_framework:
+        gateway_count: 1
+        max_concurrent_sessions: 2
+        agent_config_path: examples/swe_agent_blackbox/config/agent_config.yaml
 
   actor:
     use_kl_loss: false
@@ -96,11 +87,3 @@ trainer:
   test_freq: -1
   default_local_dir: checkpoints/swe_agent_blackbox
   resume_mode: disable
-
-transfer_queue:
-  enable: true
-  backend:
-    storage_backend: SimpleStorage
-    SimpleStorage:
-      total_storage_size: 100000
-      num_data_storage_units: 8

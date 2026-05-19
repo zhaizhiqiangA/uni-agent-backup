@@ -53,8 +53,21 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
             scores.append(0.0)
             continue
 
-        env: AgentEnv = entry["env"]
         metadata: dict = entry["metadata"]
+        env: AgentEnv | None = entry.get("env")
+
+        # Agent runner flagged this session as failed — no evaluation needed.
+        if metadata.get("_failed"):
+            logger.info("Session %s was marked failed by agent_runner, reward=0.0", trajectory.session_id)
+            print(f"[REWARD] session {trajectory.session_id} was failed, reward=0.0", flush=True)
+            scores.append(0.0)
+            continue
+
+        if env is None:
+            logger.warning("Session %s has no env, reward=0.0", trajectory.session_id)
+            scores.append(0.0)
+            continue
+
         data_source = metadata.get("data_source", "unknown")
         reward_model = metadata.get("reward_model", {})
 

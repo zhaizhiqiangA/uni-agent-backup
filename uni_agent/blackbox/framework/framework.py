@@ -100,6 +100,7 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         pad_token_id: int = 0,
         completion_timeout: float | None = 30.0,
         wait_for_completion_after_agent_run: bool = False,
+        max_concurrent_sessions: int = 0,
     ):
         self.session_runtime = session_runtime
         self.agent_runner = agent_runner
@@ -108,6 +109,7 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         self.assembler = assembler or TrajectoryAssembler(pad_token_id=pad_token_id)
         self.completion_timeout = completion_timeout
         self.wait_for_completion_after_agent_run = wait_for_completion_after_agent_run
+        self._semaphore = asyncio.Semaphore(max_concurrent_sessions) if max_concurrent_sessions > 0 else None
 
     async def generate_sequences(
         self,
@@ -263,6 +265,31 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         session_id: str | None = None,
         runner_kwargs: dict[str, object] | None = None,
     ) -> tuple[list[Trajectory], dict[str, object]]:
+        if self._semaphore is not None:
+            await self._semaphore.acquire()
+        try:
+            return await self._run_session_inner(
+                prompts=prompts,
+                raw_prompt=raw_prompt,
+                sample_index=sample_index,
+                session_index=session_index,
+                session_id=session_id,
+                runner_kwargs=runner_kwargs,
+            )
+        finally:
+            if self._semaphore is not None:
+                self._semaphore.release()
+
+    async def _run_session_inner(
+        self,
+        *,
+        prompts: TensorDict,
+        raw_prompt,
+        sample_index: int,
+        session_index: int = 0,
+        session_id: str | None = None,
+        runner_kwargs: dict[str, object] | None = None,
+    ) -> tuple[list[Trajectory], dict[str, object]]:
         session_id = session_id or self._build_session_id(prompts=prompts, sample_index=sample_index)
         logger.info("[DEBUG] _run_session: sample=%d session_index=%d session_id=%s", sample_index, session_index, session_id)
         sample_fields = self._extract_sample_fields(prompts=prompts, sample_index=sample_index)
@@ -278,6 +305,9 @@ class OpenAICompatibleAgentFramework(AgentFramework):
                 **(runner_kwargs or {}),
             )
             logger.info("[DEBUG] _run_session: agent_runner completed")
+            # Signal the Gateway that the session is done so it materializes
+            # any remaining active trajectory and transitions to COMPLETED.
+            await self.session_runtime.complete_session(session_id)
             if self.wait_for_completion_after_agent_run:
                 await self.session_runtime.wait_for_completion(session_id, timeout=self.completion_timeout)
             session_trajectories = await self.session_runtime.finalize_session(session_id)

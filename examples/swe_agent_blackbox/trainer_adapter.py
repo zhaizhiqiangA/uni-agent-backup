@@ -84,15 +84,17 @@ class SWERolloutAdapter:
 
         rollout_cfg = config.actor_rollout_ref.rollout
         agent_cfg = _config_get(rollout_cfg, "agent", {})
+        framework_cfg = _config_get(rollout_cfg, "custom", {})
+        framework_cfg = _config_get(framework_cfg, "agent_framework", {})
 
         # Detect tool parser
-        tool_parser_name = _config_get(agent_cfg, "tool_parser_name")
+        tool_parser_name = _config_get(framework_cfg, "tool_parser_name")
         if not tool_parser_name:
             tool_parser_name = detect_tool_parser(model_path)
         logger.info("Using tool_parser=%r", tool_parser_name)
 
-        gateway_count = _config_get(agent_cfg, "gateway_count", None) or 1
-        completion_timeout = float(_config_get(agent_cfg, "completion_timeout", 600.0))
+        gateway_count = _config_get(framework_cfg, "gateway_count", None) or 1
+        completion_timeout = float(_config_get(framework_cfg, "completion_timeout", 600.0))
 
         gateway_actor_kwargs = {
             "tokenizer": tokenizer,
@@ -116,10 +118,13 @@ class SWERolloutAdapter:
         instance.num_val_sessions = int(_config_get(val_kwargs, "n", instance.num_train_sessions))
 
         # Load agent config from yaml
-        agent_config_path = _config_get(agent_cfg, "agent_config_path")
+        agent_config_path = _config_get(framework_cfg, "agent_config_path")
         instance.agent_yaml = load_agent_config(agent_config_path) if agent_config_path else {}
         if instance.agent_yaml:
             logger.info("Loaded agent config from: %s", agent_config_path)
+
+        max_concurrent = int(_config_get(framework_cfg, "max_concurrent_sessions", 0))
+        logger.info("max_concurrent_sessions=%d", max_concurrent)
 
         instance.framework = OpenAICompatibleAgentFramework(
             session_runtime=runtime,
@@ -129,6 +134,7 @@ class SWERolloutAdapter:
             pad_token_id=tokenizer.pad_token_id or 0,
             wait_for_completion_after_agent_run=True,
             completion_timeout=completion_timeout,
+            max_concurrent_sessions=max_concurrent,
         )
         return instance
 
@@ -174,7 +180,10 @@ class SWERolloutAdapter:
             rollout_elapsed_s,
         )
         if stats["num_success_outputs"] == 0:
-            raise RuntimeError(
-                f"All rollouts failed at global_steps={global_steps}. "
-                f"failures={stats['num_failed_uids']}/{stats['num_input_prompts']}"
+            logger.warning(
+                "All rollouts returned empty at global_steps=%d. "
+                "failures=%d/%d — continuing with zero-reward samples.",
+                global_steps,
+                stats["num_failed_uids"],
+                stats["num_input_prompts"],
             )
