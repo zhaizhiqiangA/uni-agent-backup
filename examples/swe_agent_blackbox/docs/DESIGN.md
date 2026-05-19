@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.3 | 最后更新：2025-05-18
+> 版本：v1.4 | 最后更新：2025-05-19
 
 ## 1. 概述
 
@@ -56,6 +56,7 @@
 | Agent Runner | 内联 async 函数，配置驱动 | 交互循环从 agent_config.yaml 读取 env/tools/interaction 配置 |
 | Reward 逻辑 | 参考白盒实现 | 经过验证，与白盒结果可对比 |
 | Env 生命周期 | agent_runner 创建保持存活，reward_fn 评估后关闭 | 支持 reward_fn 中的沙箱测试评估 |
+| 容器命名 | UUID 后缀（`uni-agent-{run_id}-{uuid8}`） | 避免不同运行之间容器名冲突 |
 | 交互行为 | 对齐白盒 Interaction.step() | timeout_budget、TerminalNotAliveError、finish/submit 检测 |
 | 数据集 | 纯工具函数，加载+镜像名映射 | 远程镜像名自动映射为本地预构建镜像 |
 | 训练集成 | agent_loop_manager_class 配置 | verl main_ppo_sync 原生支持 |

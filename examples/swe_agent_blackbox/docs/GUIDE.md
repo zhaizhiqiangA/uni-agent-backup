@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 执行指南
 
-> 版本：v1.3 | 最后更新：2025-05-18
+> 版本：v1.4 | 最后更新：2025-05-19
 
 ---
 
@@ -322,7 +322,9 @@ python examples/swe_agent_blackbox/train.py \
 | `Eval timeout` | 测试脚本执行超时 | 增大 `SWE_AGENT_EVAL_TIMEOUT` |
 | `All rollouts failed` | LLM 服务或 Gateway 启动失败 | 检查 vLLM/SGLang 服务状态 |
 | `OOM during training` | response_length 过大 | 减小 `data.max_response_length` |
-| `message.name is not supported` | gateway 不支持 tool message 的 name 字段 | 已修复：`model.py` 不再附加 name 字段 |
+| `message.name is not supported` | gateway 不支持 tool message 的 name 字段 | 已修复：`gateway.py` 改为 warning，`model.py` 恢复 name 赋值 |
+| 容器名冲突 `Conflict. The container name is already in use` | 前次运行残留同名容器 | 已修复：`deployment.py` 容器名加 UUID 后缀 |
+| `Failed to create local sandbox after 5 retries` | 容器启动失败但详细日志被 loguru 吞掉 | `deployment.py` 已添加 print 诊断日志 |
 | 日志不打印 INFO 级别 | verl 的 `DataProto` import 先执行了 `basicConfig` | 已修复：`parallel_infer.py` 使用 `force=True` |
 | `TypeError: 'NoneType' object is not iterable` | gateway 未将 tools 传给 tool_parser | 已修复：`gateway.py` 正确传递 parsed_tools |
 | 推理卡住无输出 | `wait_for_completion_after_agent_run=True` 但无人调用 complete | 已修复：推理场景设为 `False` |

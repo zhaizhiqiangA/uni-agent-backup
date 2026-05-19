@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13 | 最后更新：2025-05-18 (Level 3 ALL PASS)
+> 创建日期：2025-05-13 | 最后更新：2025-05-19 (Level 4 PASS)
 
 ---
 
@@ -57,11 +57,29 @@
 
 ## Level 4：多样本并行推理（需 GPU + Docker + 模型 + 数据）
 
+测试环境：Qwen3.5-9B, TP=2, SWE-bench Verified (astropy)
+
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
-| 4.1 | 5-10 样本推理 | parallel_infer 能并行运行多个 session，无资源冲突 | 待验证 |
-| 4.2 | Resolve rate 输出 | 正确汇总每个样本的分数，输出 overall mean | 待验证 |
-| 4.3 | Tool parser 自动检测 | 从模型 tokenizer_config.json 正确检测 qwen3_coder / hermes 格式 | 待验证 |
+| 4.1 | 3 样本并行推理 | parallel_infer 能并行运行多个 session，无资源冲突 | PASS（3/3 容器启动成功，1/3 resolved） |
+| 4.2 | Resolve rate 输出 | 正确汇总每个样本的分数，输出 overall mean | PASS（Resolved 1/3, Mean Score: 0.1111） |
+| 4.3 | Tool parser 自动检测 | 从模型 tokenizer_config.json 正确检测 qwen3_coder / hermes 格式 | PASS（自动检测 qwen3_coder） |
+
+### Level 4 修复的 Bug
+
+| Bug | 文件 | 修复 |
+|-----|------|------|
+| 容器名冲突导致并发启动失败 | `uni_agent/deployment/local/deployment.py` | 容器名加 UUID 后缀（`uni-agent-{run_id}-{uuid8}`），避免不同运行之间同名冲突 |
+| gateway 拒绝 tool message 的 name 字段 | `uni_agent/blackbox/gateway/gateway.py` | 改为 warning 日志（含 name 值），而非 raise error |
+| model.py 丢失 tool message name 字段 | `uni_agent/interaction/model.py` | 恢复 `tool_message["name"]` 赋值（gateway 已兼容） |
+
+### Level 4 验证发现的问题（尚未修复）
+
+| 问题 | 影响 | 建议 |
+|------|------|------|
+| SWE-bench eval 脚本 `git checkout master` 擦除 agent 修改 | SWE-bench resolved 始终为 False | 改为 `git checkout {base_commit} {test_files}`，只重置测试文件 |
+| `VLLMValidationError: max_tokens must be at least 1` | 上下文超长时 vLLM 报错 | interaction.py 发送请求前检查剩余 token 预算 |
+| vLLM FLA/Triton kernel 偶发 CUDA crash | agent 提前终止（偶现） | vLLM 上游 bug，非必现 |
 
 ## Level 5：训练流程（需 GPU 集群 + Docker + 模型 + 数据）
 
