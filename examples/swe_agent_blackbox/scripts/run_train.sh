@@ -43,7 +43,9 @@ echo "==================================="
 
 cd "$(dirname "$0")/../../.."
 
-python examples/swe_agent_blackbox/train.py \
+python3 -m verl.trainer.main_ppo_sync \
+    --config-path=examples/swe_agent_blackbox/config \
+    --config-name=ppo_trainer \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
     actor_rollout_ref.rollout.tensor_model_parallel_size="${TP}" \
     data.train_files="${TRAIN_DATA}" \

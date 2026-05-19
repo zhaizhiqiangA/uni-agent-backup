@@ -112,7 +112,6 @@ examples/swe_agent_blackbox/
 ├── dataset.py               # 数据集加载（只做加载和截断）
 ├── trainer_adapter.py       # 训练适配器（SWERolloutAdapter）
 ├── parallel_infer.py        # 并行推理入口
-├── train.py                 # 训练入口（TaskRunner + run_ppo）
 ├── config/
 │   ├── ppo_trainer.yaml     # PPO 训练配置
 │   └── parallel_infer.yaml  # 推理配置
@@ -185,10 +184,10 @@ examples/swe_agent_blackbox/
 
 ### 4.1 与 verl 的对接
 
-训练通过 verl 的 `main_ppo_sync.py` 管线执行：
+训练直接通过 `python3 -m verl.trainer.main_ppo_sync` 启动，无需自定义 `train.py`：
 
-1. `train.py` 定义 `TaskRunner`，调用 `run_ppo(config, task_runner_class=TaskRunner)`
-2. verl 创建 Ray 集群，初始化 workers（actor、critic、ref）
+1. `run_train.sh` 调用 `python3 -m verl.trainer.main_ppo_sync --config-path=... --config-name=ppo_trainer`
+2. verl 使用内置 `TaskRunner`，创建 Ray 集群，初始化 workers（actor、critic、ref）
 3. `PPOTrainer.init_workers()` 读取 `agent_loop_manager_class` 配置
 4. 通过 FQN 加载 `SWERolloutAdapter`，调用 `create()` 初始化
 5. 训练循环中调用 `generate_sequences()` 生成 rollout
@@ -247,6 +246,4 @@ trainer_adapter → agent_runner, reward, utils (detect_tool_parser)
 parallel_infer → agent_runner, reward, dataset, utils (detect_tool_parser)
                ──→ uni_agent.blackbox.framework (Framework)
                ──→ uni_agent.blackbox.gateway (Runtime)
-
-train ──────────→ verl.trainer.main_ppo_sync (PPOTrainer, run_ppo)
 ```

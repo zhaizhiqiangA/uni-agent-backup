@@ -243,10 +243,12 @@ bash examples/swe_agent_blackbox/scripts/run_train.sh
 
 ### 5.3 Hydra 参数覆盖
 
-训练脚本底层使用 Hydra 配置，可通过命令行覆盖任意参数：
+训练直接通过 verl 的 `main_ppo_sync` 启动，可通过命令行覆盖任意参数：
 
 ```bash
-python examples/swe_agent_blackbox/train.py \
+python3 -m verl.trainer.main_ppo_sync \
+    --config-path=examples/swe_agent_blackbox/config \
+    --config-name=ppo_trainer \
     actor_rollout_ref.model.path=~/models/Qwen3-Coder-30B-A3B-Instruct \
     data.train_files=~/data/swe_agent/r2e_gym_train.parquet \
     data.val_files=~/data/swe_agent/swe_bench_val.parquet \
@@ -297,7 +299,9 @@ python examples/swe_agent_blackbox/parallel_infer.py \
 ### 6.3 训练冒烟测试
 
 ```bash
-python examples/swe_agent_blackbox/train.py \
+python3 -m verl.trainer.main_ppo_sync \
+    --config-path=examples/swe_agent_blackbox/config \
+    --config-name=ppo_trainer \
     actor_rollout_ref.model.path=~/models/Qwen3-Coder-30B-A3B-Instruct \
     data.train_files=~/data/swe_agent/r2e_gym_train.parquet \
     data.val_files=~/data/swe_agent/swe_bench_val.parquet \

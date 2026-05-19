@@ -85,7 +85,7 @@
 
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
-| 5.1 | Adapter 加载 | main_ppo_sync 通过 agent_loop_manager_class 正确加载 SWERolloutAdapter | 待验证 |
+| 5.1 | Adapter 加载 | verl main_ppo_sync 通过 agent_loop_manager_class 正确加载 SWERolloutAdapter（无需自定义 train.py） | 待验证 |
 | 5.2 | Gateway + Framework 初始化 | Adapter.create() 成功创建 GatewayServingRuntime 和 Framework | 待验证 |
 | 5.3 | 2 样本 2 步训练 | 完整训练循环：rollout → reward → advantage → actor update，无报错 | 待验证 |
 | 5.4 | Checkpoint 保存/恢复 | save + resume 后能继续训练 | 待验证 |
