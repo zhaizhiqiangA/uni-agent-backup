@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13 | 最后更新：2025-05-20 (Level 5 PASS)
+> 创建日期：2025-05-13 | 最后更新：2025-05-20 (Level 6 计划)
 
 ---
 
@@ -125,3 +125,95 @@
 |---|------|--------|------|
 | 6.1 | 黑盒 vs 白盒推理 | 相同模型、相同数据，黑盒 resolve rate 与白盒接近 | 待验证 |
 | 6.2 | 训练收敛性 | 训练 loss 下降，val resolve rate 有提升趋势 | 待验证 |
+
+### Level 6.1 详细计划：黑盒 vs 白盒推理对比
+
+**目标**：相同模型 + 相同数据 + 相同采样参数，验证 gateway 引入不降低推理质量。
+
+**前提条件**：
+- 模型：Qwen3-4B-Instruct-2507 或 Qwen3.5-9B
+- 数据：`swe_bench_verified_first4.parquet`（4 样本快速验证）
+- 采样参数：temperature=0.8, top_p=1.0, max_turns=100
+
+**关键差异点（需对齐）**：
+
+| 项目 | 白盒 | 黑盒 |
+|------|------|------|
+| 入口 | `examples/agent_interaction/parallel_infer.py` | `examples/swe_agent_blackbox/parallel_infer.py` |
+| 模型调用 | verl AgentLoopManager → AgentInteraction | GatewayServingRuntime → agent_runner |
+| 工具解析 | ToolsManager（内部 schema 转换） | gateway tool_parser（qwen3_coder/hermes） |
+| 评估 | SWEBenchRewardSpec 直接调用 | reward_fn via session store |
+| agent_config | `examples/agent_interaction/agent_config.yaml` | `examples/swe_agent_blackbox/config/agent_config.yaml` |
+
+**执行步骤**：
+
+1. 对齐两个 agent_config 的 max_turns、tools、timeout
+2. 白盒推理（先跑 1 样本验证 trajectory，再跑 4 样本）：
+   ```bash
+   python examples/agent_interaction/parallel_infer.py \
+       --model-path ~/models/Qwen3-4B-Instruct-2507 \
+       --data-path ~/data/swe_agent/swe_bench_verified_first4.parquet \
+       --max-samples 4 --temperature 0.8 --top-p 1.0 \
+       --max-turns 100 --tensor-parallel-size 4
+   ```
+3. 黑盒推理（同上参数）：
+   ```bash
+   python examples/swe_agent_blackbox/parallel_infer.py \
+       --model-path ~/models/Qwen3-4B-Instruct-2507 \
+       --data-path ~/data/swe_agent/swe_bench_verified_first4.parquet \
+       --max-samples 4 --temperature 0.8 --top-p 1.0 \
+       --max-turns 100 --tensor-parallel-size 4
+   ```
+4. 对比指标：resolve rate（主指标）、平均交互轮数、response length、eval_completed rate
+
+**通过标准**：resolve rate 差异 < 5%（绝对值），且非系统性偏低。
+
+**风险点**：工具调用解析差异是最大变量（白盒用 ToolsManager，黑盒用 tool_parser）。建议先跑 1 样本对比 trajectory 确认一致。
+
+**预估时间**：每个流程 30-60 分钟，总计 ~2 小时。
+
+### Level 6.2 详细计划：训练收敛性验证
+
+**目标**：运行多步训练，验证 loss 下降、val resolve rate 有提升趋势。
+
+**当前训练基线（Level 5 step 1）**：
+- critic/score/mean: 0.0（模型未解题）
+- response_length/mean: 870.5 tokens
+- num_turns/mean: 5.0
+- timing/step: ~89s
+
+**执行步骤**：
+
+1. 确认数据可用性（r2e_gym_subset_filtered.parquet、swe_bench_verified.parquet）
+2. 短期训练验证（阶段 A，~2 小时）：
+   ```bash
+   TOTAL_EPOCHS=3 SAVE_FREQ=1 TEST_FREQ=1 \
+   bash examples/swe_agent_blackbox/scripts/run_train.sh
+   ```
+   - 3 epochs × 8 samples = ~24 steps
+   - 目的：观察 loss 曲线是否下降
+3. 完整训练验证（阶段 B，~8-12 小时）：
+   ```bash
+   TOTAL_EPOCHS=10 SAVE_FREQ=5 TEST_FREQ=5 \
+   bash examples/swe_agent_blackbox/scripts/run_train.sh
+   ```
+   - 目的：观察 val resolve rate 是否从 0 提升
+
+**跟踪指标**：
+- `training/loss` 或 `actor/loss` — 应下降
+- `critic/score/mean` — 应从 0 上升
+- `val-core/unknown/reward/mean@1` — 应有提升趋势
+- `response_length/mean` — 观察模型交互效率变化
+- `training/num_turns/mean` — 观察交互轮数变化
+
+**通过标准**：
+- Loss 呈下降趋势（不要求严格单调）
+- Val reward mean > 0（至少解出 1 个题）或 reward > 0 的样本比例有增长
+- 无 OOM / NaN / 训练崩溃
+
+**挑战**：
+- Qwen3-4B 模型能力有限，SWE-bench 本身很难，可能需要很多步才看到 resolve rate > 0
+- max_model_len=6144 限制多轮交互上下文长度
+- 可考虑用 Qwen3.5-9B 做收敛性验证，但需调整 TP 配置
+
+**预估总时间**：6.1 + 6.2（阶段 A） ≈ 5-7 小时 GPU 占用。
