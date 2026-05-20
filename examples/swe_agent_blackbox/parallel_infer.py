@@ -34,7 +34,9 @@ from uni_agent.blackbox.gateway.runtime import GatewayServingRuntime
 from uni_agent.utils import auto_await
 
 from examples.swe_agent_blackbox.utils import detect_tool_parser
-from examples.swe_agent_blackbox.uniagent_swe_agent_runner import agent_runner, load_agent_config
+from examples.swe_agent_blackbox.uniagent_swe_agent_runner import agent_runner as uniagent_agent_runner
+from examples.swe_agent_blackbox.uniagent_swe_agent_runner import load_agent_config
+from examples.swe_agent_blackbox.mini_swe_agent_runner import agent_runner as mini_swe_agent_runner
 from examples.swe_agent_blackbox.dataset import load_swe_dataset
 from examples.swe_agent_blackbox.reward import reward_fn
 
@@ -69,8 +71,15 @@ def run_inference(
     completion_timeout: float = 600.0,
     tool_parser: str | None = None,
     agent_config_path: str | None = None,
+    runner: str = "uniagent",
 ) -> dict[str, Any]:
     """Run parallel SWE-agent inference using the blackbox framework."""
+    # Select agent runner
+    if runner == "mini_swe":
+        _agent_runner = mini_swe_agent_runner
+    else:
+        _agent_runner = uniagent_agent_runner
+
     if not ray.is_initialized():
         ray.init()
 
@@ -129,7 +138,7 @@ def run_inference(
     # 5. Create framework
     framework = OpenAICompatibleAgentFramework(
         session_runtime=gateway_runtime,
-        agent_runner=agent_runner,
+        agent_runner=_agent_runner,
         reward_fn=reward_fn,
         pad_token_id=0,
         wait_for_completion_after_agent_run=False,
@@ -296,6 +305,10 @@ def main():
     parser.add_argument("--tensor-parallel-size", "--tp", type=int, default=4)
     parser.add_argument("--tool-parser", type=str, default=None)
     parser.add_argument(
+        "--runner", type=str, default="uniagent", choices=["uniagent", "mini_swe"],
+        help="Agent runner to use: 'uniagent' (white-box abstraction) or 'mini_swe' (mini-swe-agent DefaultAgent).",
+    )
+    parser.add_argument(
         "--agent-config-path", type=str,
         default="examples/swe_agent_blackbox/config/agent_config.yaml",
         help="Path to agent config YAML (same format as white-box).",
@@ -319,6 +332,7 @@ def main():
         tensor_parallel_size=args.tensor_parallel_size,
         tool_parser=args.tool_parser,
         agent_config_path=args.agent_config_path,
+        runner=args.runner,
     )
 
 
