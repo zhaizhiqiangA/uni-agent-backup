@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 执行指南
 
-> 版本：v1.4 | 最后更新：2025-05-19
+> 版本：v1.5 | 最后更新：2025-05-20
 
 ---
 
@@ -326,6 +326,11 @@ python3 -m verl.trainer.main_ppo_sync \
 | `Eval timeout` | 测试脚本执行超时 | 增大 `SWE_AGENT_EVAL_TIMEOUT` |
 | `All rollouts failed` | LLM 服务或 Gateway 启动失败 | 检查 vLLM/SGLang 服务状态 |
 | `OOM during training` | response_length 过大 | 减小 `data.max_response_length` |
+| `CUDA OOM at cumem_allocator.cpp` | vLLM sleep/wake 内存碎片化 | 已修复：`enable_sleep_mode: false` + FSDP offload |
+| `Prompt length exceeds max_model_len` | agent 多轮交互累积消息过长 | 增大 `max_model_len` 或减小 `max_assistant_turns` |
+| `KeyError: rollout_log_probs` | 失败样本缺少 logprob 字段 | 已修复：`framework.py` 写入零张量 fallback |
+| `Semaphore is bound to a different event loop` | Ray workers 使用不同事件循环 | 已修复：`framework.py` Semaphore 懒初始化 |
+| `FlashAttention2 not available` | 模型/硬件不支持 | 已修复：`_attn_implementation: "eager"` |
 | `message.name is not supported` | gateway 不支持 tool message 的 name 字段 | 已修复：`gateway.py` 改为 warning，`model.py` 恢复 name 赋值 |
 | 容器名冲突 `Conflict. The container name is already in use` | 前次运行残留同名容器 | 已修复：`deployment.py` 容器名加 UUID 后缀 |
 | `Failed to create local sandbox after 5 retries` | 容器启动失败但详细日志被 loguru 吞掉 | `deployment.py` 已添加 print 诊断日志 |

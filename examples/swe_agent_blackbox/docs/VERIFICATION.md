@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13 | 最后更新：2025-05-19 (Level 4 PASS)
+> 创建日期：2025-05-13 | 最后更新：2025-05-20 (Level 5 PASS)
 
 ---
 
@@ -83,13 +83,41 @@
 
 ## Level 5：训练流程（需 GPU 集群 + Docker + 模型 + 数据）
 
+测试环境：Qwen3-4B-Instruct-2507, TP=4, 8x RTX 3090, R2E-Gym train / SWE-bench val
+
 | # | 场景 | 验证点 | 状态 |
 |---|------|--------|------|
-| 5.1 | Adapter 加载 | verl main_ppo_sync 通过 agent_loop_manager_class 正确加载 SWERolloutAdapter（无需自定义 train.py） | 待验证 |
-| 5.2 | Gateway + Framework 初始化 | Adapter.create() 成功创建 GatewayServingRuntime 和 Framework | 待验证 |
-| 5.3 | 2 样本 2 步训练 | 完整训练循环：rollout → reward → advantage → actor update，无报错 | 待验证 |
-| 5.4 | Checkpoint 保存/恢复 | save + resume 后能继续训练 | 待验证 |
-| 5.5 | Validation 集成 | 训练中 val 步骤正确执行，val metrics 正常记录 | 待验证 |
+| 5.1 | Adapter 加载 | verl main_ppo_sync 通过 agent_loop_manager_class 正确加载 SWERolloutAdapter（无需自定义 train.py） | PASS |
+| 5.2 | Gateway + Framework 初始化 | Adapter.create() 成功创建 GatewayServingRuntime 和 Framework | PASS |
+| 5.3 | 完整训练循环 | rollout → reward → advantage → actor update → weight sync，无报错 | PASS（step 1, ~89s） |
+| 5.4 | Checkpoint 保存/恢复 | save + resume 后能继续训练 | PASS（model/optim/extra_state 8 rank 全部保存） |
+| 5.5 | Validation 集成 | 训练中 val 步骤正确执行，val metrics 正常记录 | PASS（val reward + num_turns 指标正常） |
+
+### Level 5 修复的 Bug
+
+| Bug | 文件 | 修复 |
+|-----|------|------|
+| vLLM cumem 碎片化导致 CUDA OOM | `swe_agent_blackbox.yaml` | `enable_sleep_mode: false` + FSDP `param_offload/optimizer_offload: true`，避免 sleep/wake 循环 |
+| asyncio.Semaphore event loop 绑定错误 | `framework.py` | Semaphore 懒初始化 + loop 追踪，匹配当前运行的事件循环 |
+| 失败样本缺少 rollout_log_probs/rm_scores | `framework.py` | 写入零张量作为 fallback，防止 verl `_compute_old_log_prob` KeyError |
+| Qwen3VL mm_token_type_ids 不兼容 | `multi_modal_postprocess.py` | 纯文本输入直接返回标准 position_ids，跳过 VL-specific 路径 |
+| gateway.py 缺少 logger | `gateway.py` | 添加 `import logging` + `logger = logging.getLogger(__name__)` |
+| NCCL P2P 环境变量未传到 Ray workers | `swe_agent_blackbox.yaml` | 移至 `ray_kwargs.ray_init.runtime_env.env_vars` |
+| FlashAttention2 不可用 | `run_train.sh` + model config | `TRANSFORMERS_ATTN_IMPLEMENTATION=eager` + `_attn_implementation: "eager"` |
+| Qwen3.5-4B VL 模型 cuDNN Conv3d 崩溃 | 模型选择 | 改用 Qwen3-4B-Instruct-2507（纯文本模型） |
+| extra_info 为 JSON 字符串而非 dict | 数据集 | 重新生成 parquet，确保 extra_info 为 dict 类型 |
+
+### Level 5 训练指标（step 1）
+
+| 指标 | 值 |
+|------|-----|
+| timing/step | 89.3s |
+| timing/update_weights | 23.9s（无 OOM） |
+| timing/update_actor | 28.7s |
+| response_length/mean | 870.5 tokens |
+| prompt_length/mean | 1382.0 tokens |
+| num_turns/mean | 5.0 |
+| critic/score/mean | 0.0（模型未解题，但流程正确） |
 
 ## Level 6：对比验证
 

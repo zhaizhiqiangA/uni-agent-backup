@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.4 | 最后更新：2025-05-19
+> 版本：v1.5 | 最后更新：2025-05-20
 
 ## 1. 概述
 
@@ -203,6 +203,28 @@ ppo_trainer.yaml (Hydra compose)
   ├── data → 数据路径与参数
   └── trainer → 训练超参数
 ```
+
+### 4.3 显存管理（RTX 3090, 24GB）
+
+在 hybrid engine 模式下，vLLM 和 FSDP actor 共享 GPU 显存。关键配置：
+
+- **`enable_sleep_mode: false`**：禁用 vLLM 的 cumem sleep/wake 机制。sleep mode 使用 `cuMemCreate/cuMemMap` 管理 KV cache，actor 训练后 PyTorch CUDA allocator 碎片化导致 wake_up 时无法分配连续物理页 → OOM。禁用后 KV cache 常驻 GPU，避免碎片化。
+- **`param_offload + optimizer_offload`**：FSDP 将 actor 参数和优化器状态卸载到 CPU，腾出 GPU 空间给常驻的 KV cache。
+- **`gpu_memory_utilization: 0.5`**：vLLM 使用 50% GPU 显存（含模型权重 + KV cache），actor 使用剩余空间。
+
+此方案参考 deepeyes_with_gateway 的成功实践。
+
+### 4.4 已验证训练配置
+
+| 参数 | 值 | 说明 |
+|------|-----|------|
+| 模型 | Qwen3-4B-Instruct-2507 | 纯文本模型（非 VL），避免 cuDNN Conv3d 问题 |
+| TP | 4 | 张量并行 |
+| max_model_len | 8192 | 支持多轮交互 |
+| response_length | 2048 | 单次生成最大长度 |
+| max_assistant_turns | 2 | agent 最多 2 轮工具调用 |
+| GRPO (no critic) | gamma=1.0, lam=1.0 | 无需 critic 网络 |
+| FSDP offload | param + optimizer | CPU 卸载参数和优化器 |
 
 ---
 
