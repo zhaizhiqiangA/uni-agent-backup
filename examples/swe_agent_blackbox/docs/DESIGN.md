@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.5 | 最后更新：2025-05-20
+> 版本：v1.6 | 最后更新：2025-05-20
 
 ## 1. 概述
 
@@ -108,10 +108,11 @@ metadata = {
 examples/swe_agent_blackbox/
 ├── utils.py                 # 共享工具：session store、工具检测
 ├── uniagent_swe_agent_runner.py  # Agent runner：env 创建 + 白盒组件复用（AgentInteraction + ToolsManager）
+├── mini_swe_agent_runner.py # Agent runner：mini-swe-agent 原生 DefaultAgent + DockerEnvironment
 ├── reward.py                # Reward：SWE-bench / R2E-Gym 评估
 ├── dataset.py               # 数据集加载（只做加载和截断）
 ├── trainer_adapter.py       # 训练适配器（SWERolloutAdapter）
-├── parallel_infer.py        # 并行推理入口
+├── parallel_infer.py        # 并行推理入口（--runner 选择 uniagent/mini_swe）
 ├── config/
 │   ├── ppo_trainer.yaml     # PPO 训练配置
 │   └── parallel_infer.yaml  # 推理配置
@@ -129,6 +130,16 @@ examples/swe_agent_blackbox/
 **复用白盒组件**：多轮交互循环、工具解析/转换、错误处理均委托给白盒 `AgentInteraction`、`OpenAICompatibleChatModel`、`ToolsManager`，不再重复实现。
 
 **配置驱动**：通过 `load_agent_config(path)` 读取白盒格式的 agent_config.yaml，env 默认配置、工具列表、交互参数均从配置读取。
+
+### 3.2b mini_swe_agent_runner
+
+**复用 mini-swe-agent 原生组件**：直接使用 `DefaultAgent`（agent 循环）、`DockerEnvironment`（docker exec）、`LitellmModel`（通过 api_base 指向 gateway）。模板和配置从 mini-swe-agent 内置的 `swebench.yaml` 加载，不重复定义。
+
+**单一 bash 工具**：与 uniagent runner 的 3 工具（execute_bash/str_replace_editor/submit）不同，mini-swe-agent 使用单一 BASH_TOOL，通过 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交。
+
+**DockerEnvForReward 适配器**：`DockerEnvironment` 的 sync `execute()`/`cleanup()` 包装为 reward_fn 期望的 async `communicate()`/`write_file()`/`close()` 接口。
+
+**运行方式**：`DefaultAgent` 是同步的，通过 `asyncio.run_in_executor` 在线程池中运行。
 
 **对外暴露**：`agent_runner()` 函数和 `load_agent_config()` 工具函数。
 
