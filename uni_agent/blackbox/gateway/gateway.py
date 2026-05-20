@@ -217,6 +217,21 @@ def _build_multi_modal_trajectory_data(
     return multi_modal_data or None
 
 
+# vLLM/verl may return non-standard finish_reason values (e.g. "completed",
+# "aborted") that break OpenAI-compatible clients like litellm.  Map them here.
+_FINISH_REASON_MAP = {
+    "completed": "stop",
+    "aborted": "stop",
+    "error": "stop",
+}
+
+
+def _normalize_finish_reason(reason: str | None) -> str:
+    if reason is None:
+        return "stop"
+    return _FINISH_REASON_MAP.get(reason, reason)
+
+
 class _GatewayActor:
     def __init__(
         self,
@@ -456,22 +471,6 @@ class _GatewayActor:
                 )
             )
         return ids[len(self._system_prompt):]
-
-
-# vLLM/verl may return non-standard finish_reason values (e.g. "completed",
-# "aborted") that break OpenAI-compatible clients like litellm.  Map them here.
-_FINISH_REASON_MAP = {
-    "completed": "stop",
-    "aborted": "stop",
-    "error": "stop",
-}
-
-
-def _normalize_finish_reason(reason: str | None) -> str:
-    if reason is None:
-        return "stop"
-    return _FINISH_REASON_MAP.get(reason, reason)
-
 
     async def _decode_response(
         self, response_ids: list[int], *, tools: list[dict[str, Any]] | None = None,

@@ -255,6 +255,7 @@ def _init_hydra_config(
 ) -> Any:
     """Initialize Hydra config with rollout/model settings."""
     from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
 
     config_dir = os.path.abspath("examples/swe_agent_blackbox/config")
     with initialize_config_dir(config_dir=config_dir, version_base=None):
@@ -268,7 +269,7 @@ def _init_hydra_config(
     config.actor_rollout_ref.rollout.max_model_len = prompt_length + response_length + 1024
     config.actor_rollout_ref.rollout.n = n
     config.actor_rollout_ref.rollout.tensor_model_parallel_size = tensor_parallel_size
-    config.actor_rollout_ref.rollout.gpu_memory_utilization = 0.9
+    config.actor_rollout_ref.rollout.gpu_memory_utilization = 0.5
     config.actor_rollout_ref.rollout.temperature = temperature
     config.actor_rollout_ref.rollout.top_p = top_p
     config.actor_rollout_ref.rollout.val_kwargs.temperature = temperature
@@ -280,6 +281,11 @@ def _init_hydra_config(
     config.actor_rollout_ref.rollout.n_gpus_per_node = n_gpus_per_node
     config.trainer.nnodes = nnodes
     config.trainer.n_gpus_per_node = n_gpus_per_node
+
+    # Settings not in the base config struct — toggle struct mode
+    OmegaConf.set_struct(config.actor_rollout_ref.rollout, False)
+    config.actor_rollout_ref.rollout.enable_sleep_mode = False
+    OmegaConf.set_struct(config.actor_rollout_ref.rollout, True)
     return config
 
 
