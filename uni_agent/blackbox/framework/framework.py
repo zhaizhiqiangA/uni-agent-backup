@@ -109,7 +109,9 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         self.assembler = assembler or TrajectoryAssembler(pad_token_id=pad_token_id)
         self.completion_timeout = completion_timeout
         self.wait_for_completion_after_agent_run = wait_for_completion_after_agent_run
-        self._semaphore = asyncio.Semaphore(max_concurrent_sessions) if max_concurrent_sessions > 0 else None
+        self._max_concurrent_sessions = max_concurrent_sessions
+        self._semaphore: asyncio.Semaphore | None = None
+        self._semaphore_loop: asyncio.AbstractEventLoop | None = None
 
     async def generate_sequences(
         self,
@@ -265,8 +267,15 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         session_id: str | None = None,
         runner_kwargs: dict[str, object] | None = None,
     ) -> tuple[list[Trajectory], dict[str, object]]:
-        if self._semaphore is not None:
+        if self._max_concurrent_sessions > 0:
+            loop = asyncio.get_running_loop()
+            if self._semaphore is None or self._semaphore_loop is not loop:
+                self._semaphore = asyncio.Semaphore(self._max_concurrent_sessions)
+                self._semaphore_loop = loop
             await self._semaphore.acquire()
+            semaphore = self._semaphore
+        else:
+            semaphore = None
         try:
             return await self._run_session_inner(
                 prompts=prompts,
@@ -277,8 +286,8 @@ class OpenAICompatibleAgentFramework(AgentFramework):
                 runner_kwargs=runner_kwargs,
             )
         finally:
-            if self._semaphore is not None:
-                self._semaphore.release()
+            if semaphore is not None:
+                semaphore.release()
 
     async def _run_session_inner(
         self,
@@ -441,6 +450,8 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         }
         if trajectory.response_logprobs is not None:
             field["rollout_log_probs"] = _to_float_tensor(trajectory.response_logprobs)
+        else:
+            field["rollout_log_probs"] = torch.zeros_like(responses, dtype=torch.float32)
         if trajectory.routed_experts is not None:
             field["routed_experts"] = (
                 torch.from_numpy(trajectory.routed_experts.copy())
@@ -452,6 +463,8 @@ class OpenAICompatibleAgentFramework(AgentFramework):
             if responses.numel() > 0:
                 rm_scores[-1] = float(trajectory.reward_score)
             field["rm_scores"] = rm_scores
+        else:
+            field["rm_scores"] = torch.zeros_like(responses, dtype=torch.float32)
 
         field.update(trajectory.extra_fields)
         field.pop("multi_modal_data", None)

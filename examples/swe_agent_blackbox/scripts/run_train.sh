@@ -38,6 +38,13 @@ export VERL_LOGGING_LEVEL="${VERL_LOGGING_LEVEL:-INFO}"
 # after TQ round-trip, required by FSDP no-padding mode.
 export VERL_FORCE_TQ_NESTED_READBACK="${VERL_FORCE_TQ_NESTED_READBACK:-1}"
 
+# ── NCCL workaround for RTX 3090 (no NVLink) ───────────────────────────
+export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
+export NCCL_SHM_DISABLE="${NCCL_SHM_DISABLE:-1}"
+
+# ── Attention implementation ──────────────────────────────────────────
+export TRANSFORMERS_ATTN_IMPLEMENTATION="${TRANSFORMERS_ATTN_IMPLEMENTATION:-eager}"
+
 echo "=== SWE-Agent Blackbox Training ==="
 echo "Model:     ${MODEL_PATH}"
 echo "Train:     ${TRAIN_DATA}"
@@ -49,8 +56,8 @@ echo "==================================="
 cd "$(dirname "$0")/../../.."
 
 python3 -m verl.trainer.main_ppo_sync \
-    --config-path=examples/swe_agent_blackbox/config \
-    --config-name=ppo_trainer \
+    --config-path=/home/dyp/uni-agent/examples/swe_agent_blackbox/config \
+    --config-name=swe_agent_blackbox \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
     actor_rollout_ref.rollout.tensor_model_parallel_size="${TP}" \
     data.train_files="${TRAIN_DATA}" \
