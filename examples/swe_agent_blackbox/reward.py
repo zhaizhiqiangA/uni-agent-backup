@@ -42,15 +42,41 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
     eval_timeout = int(os.environ.get("SWE_AGENT_EVAL_TIMEOUT", "600"))
 
     print(f"[REWARD] reward_fn called, {len(ctx.trajectories)} trajectories", flush=True)
+
+    # Group trajectories by session_id — one session may produce multiple
+    # trajectories (context overflow → gateway splits into segments).
+    # We only evaluate the session once using the shared env.
+    from collections import OrderedDict
+
+    seen_sessions: OrderedDict[str, bool] = OrderedDict()
     scores: list[float] = []
-    for trajectory in ctx.trajectories:
-        print(f"[REWARD] trajectory session_id={trajectory.session_id}", flush=True)
-        entry = pop_session(trajectory.session_id)
+
+    for idx, trajectory in enumerate(ctx.trajectories):
+        sid = trajectory.session_id
+        is_last = (idx == len(ctx.trajectories) - 1) or (
+            idx + 1 < len(ctx.trajectories) and ctx.trajectories[idx + 1].session_id != sid
+        )
+
+        if sid in seen_sessions:
+            # Already evaluated this session — duplicate score from first occurrence
+            scores.append(scores[seen_sessions[sid]])
+            print(f"[REWARD] trajectory session_id={sid} (duplicate, reusing score)", flush=True)
+            continue
+
+        print(f"[REWARD] trajectory session_id={sid}", flush=True)
+
+        # Only pop (consume) the session entry on the last trajectory for this session
+        if is_last:
+            entry = pop_session(sid)
+        else:
+            entry = _active_sessions.get(sid)
+
         if entry is None:
-            logger.warning("No session entry for trajectory %s", trajectory.session_id)
-            print(f"[REWARD] ERROR: no session entry for {trajectory.session_id}", flush=True)
+            logger.warning("No session entry for trajectory %s", sid)
+            print(f"[REWARD] ERROR: no session entry for {sid}", flush=True)
             print(f"[REWARD] Active sessions: {list(_active_sessions.keys())}", flush=True)
             scores.append(0.0)
+            seen_sessions[sid] = len(scores) - 1
             continue
 
         metadata: dict = entry["metadata"]
@@ -58,14 +84,16 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
 
         # Agent runner flagged this session as failed — no evaluation needed.
         if metadata.get("_failed"):
-            logger.info("Session %s was marked failed by agent_runner, reward=0.0", trajectory.session_id)
-            print(f"[REWARD] session {trajectory.session_id} was failed, reward=0.0", flush=True)
+            logger.info("Session %s was marked failed by agent_runner, reward=0.0", sid)
+            print(f"[REWARD] session {sid} was failed, reward=0.0", flush=True)
             scores.append(0.0)
+            seen_sessions[sid] = len(scores) - 1
             continue
 
         if env is None:
-            logger.warning("Session %s has no env, reward=0.0", trajectory.session_id)
+            logger.warning("Session %s has no env, reward=0.0", sid)
             scores.append(0.0)
+            seen_sessions[sid] = len(scores) - 1
             continue
 
         data_source = metadata.get("data_source", "unknown")
@@ -79,12 +107,13 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
                 logger.warning("Unknown data_source: %s", data_source)
                 print(f"[REWARD] ERROR: unknown data_source '{data_source}', available: {list(_SPEC_CLASSES.keys())}", flush=True)
                 scores.append(0.0)
+                seen_sessions[sid] = len(scores) - 1
                 continue
 
             spec_metadata = reward_model.get("ground_truth", reward_model)
             print(f"[REWARD] spec_cls={spec_cls.__name__}, metadata keys={list(spec_metadata.keys()) if isinstance(spec_metadata, dict) else type(spec_metadata)}", flush=True)
             spec = spec_cls(
-                run_id=f"swe_bb_{trajectory.session_id}",
+                run_id=f"swe_bb_{sid}",
                 metadata=spec_metadata,
                 env=env,
                 eval_timeout=eval_timeout,
@@ -97,9 +126,13 @@ async def reward_fn(ctx: SessionRewardContext) -> list[float]:
             logger.error("Failed to evaluate: %s", e)
             scores.append(0.0)
         finally:
-            try:
-                await env.close()
-            except Exception:
-                pass
+            # Only close env after the last trajectory for this session
+            if is_last:
+                try:
+                    await env.close()
+                except Exception:
+                    pass
+
+        seen_sessions[sid] = len(scores) - 1
 
     return scores

@@ -78,7 +78,19 @@ def _normalize_message(message: Any) -> dict[str, Any]:
     }
     if "tool_calls" in message:
         _validate_tool_calls(message["tool_calls"])
-        normalized["tool_calls"] = list(message["tool_calls"])
+        # Parse arguments from JSON string to dict — some models (Qwen3.5)
+        # require dict for their chat template's `|items` filter.
+        tc_list = []
+        for tc in message["tool_calls"]:
+            tc = dict(tc)
+            fn = tc.get("function")
+            if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                try:
+                    fn["arguments"] = json.loads(fn["arguments"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            tc_list.append(tc)
+        normalized["tool_calls"] = tc_list
     if "tool_call_id" in message:
         normalized["tool_call_id"] = str(message["tool_call_id"])
     if "name" in message:

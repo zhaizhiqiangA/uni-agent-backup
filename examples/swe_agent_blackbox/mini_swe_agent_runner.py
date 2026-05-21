@@ -110,6 +110,17 @@ async def agent_runner(
     docker_env = DockerEnvironment(**env_cfg)
     print(f"[AGENT] Docker container started: {docker_env.container_id[:12]}", flush=True)
 
+    # 2b. Run post_setup_cmd if provided (needed for r2e-gym: venv symlinks, test dirs, etc.)
+    post_setup_cmd = env_config.get("post_setup_cmd", "")
+    if post_setup_cmd:
+        print(f"[AGENT] Running post_setup_cmd ({len(post_setup_cmd)} chars)...", flush=True)
+        result = docker_env.execute({"command": post_setup_cmd}, timeout=120)
+        rc = result.get("returncode", 0)
+        if rc != 0:
+            logger.warning("post_setup_cmd failed (rc=%d): %s", rc, result.get("output", "")[:200])
+        else:
+            print("[AGENT] post_setup_cmd done.", flush=True)
+
     # 3. Prepare metadata for reward_fn
     reward_config = tools_kwargs.get("reward", {})
     metadata = {
