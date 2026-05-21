@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 执行指南
 
-> 版本：v1.5 | 最后更新：2025-05-20
+> 版本：v1.6 | 最后更新：2025-05-21
 
 ---
 
@@ -329,6 +329,9 @@ python3 -m verl.trainer.main_ppo_sync \
 | `CUDA OOM at cumem_allocator.cpp` | vLLM sleep/wake 内存碎片化 | 已修复：`enable_sleep_mode: false` + FSDP offload |
 | `Prompt length exceeds max_model_len` | agent 多轮交互累积消息过长 | 增大 `max_model_len` 或减小 `max_assistant_turns` |
 | `KeyError: rollout_log_probs` | 失败样本缺少 logprob 字段 | 已修复：`framework.py` 写入零张量 fallback |
+| `System message must be at the beginning` / `Can only get item pairs from a mapping` | Qwen3.5 chat template 要求 tool_call.arguments 为 dict，但 litellm 传 JSON string | 已修复：`gateway.py` `_normalize_message` 中 json.loads 转换 |
+| 多 trajectory 同 session 报 `no session entry` | Gateway 上下文溢出拆分多 trajectory，pop_session 被第一条消费 | 已修复：`reward.py` 按 session_id 去重，只评估一次 |
+| r2e-gym 容器缺 venv symlink / test dir | mini_swe_agent_runner 未执行 post_setup_cmd | 已修复：容器启动后执行 post_setup_cmd |
 | `Semaphore is bound to a different event loop` | Ray workers 使用不同事件循环 | 已修复：`framework.py` Semaphore 懒初始化 |
 | `FlashAttention2 not available` | 模型/硬件不支持 | 已修复：`_attn_implementation: "eager"` |
 | `message.name is not supported` | gateway 不支持 tool message 的 name 字段 | 已修复：`gateway.py` 改为 warning，`model.py` 恢复 name 赋值 |

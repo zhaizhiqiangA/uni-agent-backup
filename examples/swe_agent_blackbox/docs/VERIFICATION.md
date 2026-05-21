@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 验证清单
 
-> 创建日期：2025-05-13 | 最后更新：2025-05-20 (Level 6 计划)
+> 创建日期：2025-05-13 | 最后更新：2025-05-21 (Level 4 mini-swe-agent + r2e-gym 验证)
 
 ---
 
@@ -37,6 +37,7 @@
 | 3.4 | Agent 多轮完整循环 | 从 prompt 到 submit/timeout 的完整多轮交互，session 正确注册到 store | PASS（24步，timeout 退出） |
 | 3.5 | SWE-bench 评估 | reward_fn 能从 store 取出 env，执行 eval script，正确判定 resolved | PASS（21步交互，eval_completed=True，resolved=False 因 agent 未修复 issue） |
 | 3.6 | R2E-Gym 评估 | reward_fn 能执行 run_tests.sh，正确解析并对比 expected_output_json | PASS（48步交互，eval_completed=True，resolved=False 因 agent 未修复 issue） |
+| 3.8 | mini-swe-agent + R2E-Gym | mini_swe_agent_runner 通过 post_setup_cmd 初始化 r2e 环境，250 步交互，reward 评估 eval_completed=True | PASS（Qwen3.5-9B, TP=4, r2e-gym-subset, 250步, eval_completed=True） |
 | 3.7 | Env 生命周期 | 成功时 reward_fn 关闭 env；异常时 agent_runner 关闭 env，无泄漏 | PASS（reward_fn 评估后 env 自动关闭，无残留容器） |
 
 ### Level 3 修复的 Bug
@@ -54,6 +55,9 @@
 | 镜像名映射误截本地 repo 前缀 | `dataset.py` | `_remap_image_to_local` 只对含 `.` 的 registry 前缀做截取 |
 | R2E-Gym 镜像 venv Python<3.10 无法装 swe-rex | `build_r2e_gym_sandbox_images.py` | fallback 到系统 Python >=3.10 创建独立 `/opt/swerex-venv` |
 | `_create_agent_env` 不支持 per-sample command | `uniagent_swe_agent_runner.py` | 支持 `env.command` 合并到 `deployment.command` |
+| Qwen3.5 chat template 要求 tool_call.arguments 为 dict | `gateway.py` `_normalize_message` | litellm 发送 arguments 为 JSON string，添加 json.loads 转换 |
+| mini-swe-agent runner 不支持 r2e post_setup_cmd | `mini_swe_agent_runner.py` | 容器启动后执行 post_setup_cmd（venv symlink、test dir） |
+| 多 trajectory 同 session 导致 pop_session 重复消费 | `reward.py` | 按 session_id 去重，只评估一次，后续复用 score |
 
 ## Level 4：多样本并行推理（需 GPU + Docker + 模型 + 数据）
 
@@ -64,6 +68,7 @@
 | 4.1 | 3 样本并行推理 | parallel_infer 能并行运行多个 session，无资源冲突 | PASS（3/3 容器启动成功，1/3 resolved） |
 | 4.2 | Resolve rate 输出 | 正确汇总每个样本的分数，输出 overall mean | PASS（Resolved 1/3, Mean Score: 0.1111） |
 | 4.3 | Tool parser 自动检测 | 从模型 tokenizer_config.json 正确检测 qwen3_coder / hermes 格式 | PASS（自动检测 qwen3_coder） |
+| 4.4 | mini-swe-agent + r2e-gym 单样本 | mini_swe_agent_runner 端到端运行 r2e-gym 数据集，reward 评估完成 | PASS（Qwen3.5-9B, TP=4, 250步交互, eval_completed=True） |
 
 ### Level 4 修复的 Bug
 

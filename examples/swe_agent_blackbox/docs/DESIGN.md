@@ -1,6 +1,6 @@
 # Blackbox SWE-Agent Recipe — 特性设计文档
 
-> 版本：v1.6 | 最后更新：2025-05-20
+> 版本：v1.7 | 最后更新：2025-05-21
 
 ## 1. 概述
 
@@ -135,6 +135,8 @@ examples/swe_agent_blackbox/
 
 **复用 mini-swe-agent 原生组件**：直接使用 `DefaultAgent`（agent 循环）、`DockerEnvironment`（docker exec）、`LitellmModel`（通过 api_base 指向 gateway）。模板和配置从 mini-swe-agent 内置的 `swebench.yaml` 加载，不重复定义。
 
+**post_setup_cmd 支持**：容器启动后执行 `tools_kwargs.env.post_setup_cmd`（r2e-gym 需要 venv symlink、test directory setup 等）。
+
 **单一 bash 工具**：与 uniagent runner 的 3 工具（execute_bash/str_replace_editor/submit）不同，mini-swe-agent 使用单一 BASH_TOOL，通过 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交。
 
 **DockerEnvForReward 适配器**：`DockerEnvironment` 的 sync `execute()`/`cleanup()` 包装为 reward_fn 期望的 async `communicate()`/`write_file()`/`close()` 接口。
@@ -162,8 +164,10 @@ examples/swe_agent_blackbox/
 
 **复用白盒评估**：直接实例化白盒 `SWEBenchRewardSpec` / `R2EGymRewardSpec` 调用 `compute_reward()`，不重复实现评估逻辑。
 
+**多 trajectory 去重**：Gateway 因上下文溢出会将一个 session 拆分为多条 trajectories（共享同一个 session_id）。reward_fn 按 session_id 去重，只评估一次，后续同 session_id 的 trajectory 复用首次评分。
+
 **评估流程**：
-1. 从 session store 取出 env + metadata
+1. 从 session store 取出 env + metadata（仅在 session 最后一条 trajectory 时 pop）
 2. 根据 `data_source` 选择对应的白盒 reward spec
 3. 调用 `spec.compute_reward()` 执行测试评估
 4. 关闭 env，返回分数
@@ -253,6 +257,7 @@ ppo_trainer.yaml (Hydra compose)
 | `openai` | AsyncOpenAI 客户端（agent 通过 gateway 调用 LLM） |
 | `ray` | 分布式计算 |
 | `datasets` | Parquet 数据加载 |
+| `minisweagent` | mini-swe-agent（DefaultAgent、DockerEnvironment、LitellmModel） |
 
 ### 5.2 内部依赖
 
