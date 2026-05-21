@@ -221,7 +221,7 @@ class LocalDeployment(AbstractDeployment):
     async def start(self, max_retries: int = 5):
         token = self._get_token()
         command = self._config.command.format(token=token)
-        container_name = self._config.container_name or f"uni-agent-{_sanitize_name(self.run_id)}"
+        container_name = self._config.container_name or f"uni-agent-{_sanitize_name(self.run_id)}-{uuid.uuid4().hex[:8]}"
         self._stopped = False
 
         last_error: Exception | None = None
@@ -259,12 +259,21 @@ class LocalDeployment(AbstractDeployment):
                 self.logger.error(
                     f"Failed to start local sandbox: {self._format_runtime_error(exc)}\nContainer logs:\n{logs}"
                 )
+                print(
+                    f"[DEPLOYMENT] Failed to start sandbox (attempt {attempt+1}/{max_retries}): "
+                    f"{self._format_runtime_error(exc)}\nContainer logs: {logs[:500]}",
+                    flush=True,
+                )
                 await self.stop()
                 if attempt < max_retries - 1:
                     sleep_time = min(30, 2**attempt)
                     self.logger.info(f"Retrying local deployment startup in {sleep_time} seconds...")
                     await asyncio.sleep(sleep_time)
 
+        print(
+            f"[DEPLOYMENT] Giving up after {max_retries} retries for {container_name}: {last_error}",
+            flush=True,
+        )
         raise RuntimeError(f"Failed to create local sandbox after {max_retries} retries") from last_error
 
     async def copy_to_container(self, src: Path, tgt: Path):

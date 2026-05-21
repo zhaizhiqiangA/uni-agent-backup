@@ -180,6 +180,7 @@ def build_r2e_gym_dataset(
                 "tools_kwargs": {
                     "env": {
                         "image": image_name,
+                        "command": "/opt/swerex-venv/bin/python3 -m swerex.server --auth-token {token}",
                         "post_setup_cmd": POST_SETUP_CMD,
                     },
                     "reward": {

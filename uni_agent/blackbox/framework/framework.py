@@ -150,6 +150,7 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         rollout_config=None,
         completion_timeout: float | None = 30.0,
         wait_for_completion_after_agent_run: bool = False,
+        max_concurrent_sessions: int = 0,
     ):
         self.session_runtime = session_runtime
         self.agent_runner = agent_runner
@@ -161,6 +162,9 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         self._rollout_config = rollout_config
         self.completion_timeout = completion_timeout
         self.wait_for_completion_after_agent_run = wait_for_completion_after_agent_run
+        self._max_concurrent_sessions = max_concurrent_sessions
+        self._semaphore: asyncio.Semaphore | None = None
+        self._semaphore_loop: asyncio.AbstractEventLoop | None = None
 
     @classmethod
     async def from_config(
@@ -407,16 +411,56 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         session_id: str | None = None,
         runner_kwargs: dict[str, object] | None = None,
     ) -> tuple[list[Trajectory], dict[str, object]]:
-        session_id = session_id or self._build_session_id(prompts=prompts, sample_index=sample_index)
-        sample_fields = self._extract_sample_fields(prompts=prompts, sample_index=sample_index)
-        session = await self.session_runtime.create_session(session_id)
+        if self._max_concurrent_sessions > 0:
+            loop = asyncio.get_running_loop()
+            if self._semaphore is None or self._semaphore_loop is not loop:
+                self._semaphore = asyncio.Semaphore(self._max_concurrent_sessions)
+                self._semaphore_loop = loop
+            await self._semaphore.acquire()
+            semaphore = self._semaphore
+        else:
+            semaphore = None
         try:
+            return await self._run_session_inner(
+                prompts=prompts,
+                raw_prompt=raw_prompt,
+                sample_index=sample_index,
+                session_index=session_index,
+                session_id=session_id,
+                runner_kwargs=runner_kwargs,
+            )
+        finally:
+            if semaphore is not None:
+                semaphore.release()
+
+    async def _run_session_inner(
+        self,
+        *,
+        prompts: TensorDict,
+        raw_prompt,
+        sample_index: int,
+        session_index: int = 0,
+        session_id: str | None = None,
+        runner_kwargs: dict[str, object] | None = None,
+    ) -> tuple[list[Trajectory], dict[str, object]]:
+        session_id = session_id or self._build_session_id(prompts=prompts, sample_index=sample_index)
+        logger.info("[DEBUG] _run_session: sample=%d session_index=%d session_id=%s", sample_index, session_index, session_id)
+        sample_fields = self._extract_sample_fields(prompts=prompts, sample_index=sample_index)
+        logger.info("[DEBUG] _run_session: calling create_session...")
+        session = await self.session_runtime.create_session(session_id)
+        logger.info("[DEBUG] _run_session: session created, base_url=%s", session.base_url)
+        try:
+            logger.info("[DEBUG] _run_session: calling agent_runner...")
             await self.agent_runner(
                 raw_prompt=raw_prompt,
                 session=session,
                 sample_index=sample_index,
                 **(runner_kwargs or {}),
             )
+            logger.info("[DEBUG] _run_session: agent_runner completed")
+            # Signal the Gateway that the session is done so it materializes
+            # any remaining active trajectory and transitions to COMPLETED.
+            await self.session_runtime.complete_session(session_id)
             if self.wait_for_completion_after_agent_run:
                 await self.session_runtime.wait_for_completion(session_id, timeout=self.completion_timeout)
             session_trajectories = await self.session_runtime.finalize_session(session_id)
@@ -545,6 +589,8 @@ class OpenAICompatibleAgentFramework(AgentFramework):
         }
         if trajectory.response_logprobs is not None:
             field["rollout_log_probs"] = _to_float_tensor(trajectory.response_logprobs)
+        else:
+            field["rollout_log_probs"] = torch.zeros_like(responses, dtype=torch.float32)
         if trajectory.routed_experts is not None:
             field["routed_experts"] = (
                 torch.from_numpy(trajectory.routed_experts.copy())
@@ -556,6 +602,8 @@ class OpenAICompatibleAgentFramework(AgentFramework):
             if responses.numel() > 0:
                 rm_scores[-1] = float(trajectory.reward_score)
             field["rm_scores"] = rm_scores
+        else:
+            field["rm_scores"] = torch.zeros_like(responses, dtype=torch.float32)
 
         field.update(trajectory.extra_fields)
         field.pop("multi_modal_data", None)

@@ -194,7 +194,8 @@ class AgentInteraction:
                     break
             except Exception as e:
                 # this should not happen, if it happens, we should fix the code
-                self.logger.critical(f"Exit due to unknown error: {str(e)}")
+                import traceback
+                print(f"[INTERACTION] Exit due to unknown error at step {step_idx}: {type(e).__name__}: {e}\n{traceback.format_exc()}", flush=True)
                 step_output = StepOutput(step_idx=step_idx, exit_reason="unknown_error")
                 self.trajectory.append(step_output)
                 break

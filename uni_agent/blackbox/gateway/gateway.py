@@ -2,18 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
 import ray
+
+logger = logging.getLogger(__name__)
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from uni_agent.blackbox.framework.types import SessionHandle, Trajectory
 from uni_agent.blackbox.gateway.types import GatewaySessionState, SessionPhase, TrajectoryBuffer
-from verl.experimental.agent_loop.tool_parser import ToolParser
+from verl.experimental.agent_loop.tool_parser import FunctionCall, ToolParser
+from verl.tools.schemas import OpenAIFunctionToolSchema
 from verl.utils.chat_template import apply_chat_template as _apply_chat_template, initialize_system_prompt
 from verl.utils.tokenizer import normalize_token_ids
 from verl.workers.rollout.utils import run_uvicorn
@@ -57,7 +62,7 @@ def _validate_tool_calls(tool_calls: Any) -> None:
 def _normalize_message(message: Any) -> dict[str, Any]:
     """Normalize a single message: validate structure, coerce types, filter to known fields.
 
-    Constructs a new dict with only role/content/tool_calls/tool_call_id.
+    Constructs a new dict with only role/content/tool_calls/tool_call_id/name.
     This ensures prefix comparison is not affected by extraneous fields.
     """
     if not isinstance(message, dict):
@@ -78,9 +83,23 @@ def _normalize_message(message: Any) -> dict[str, Any]:
         normalized["name"] = name
     if "tool_calls" in message:
         _validate_tool_calls(message["tool_calls"])
-        normalized["tool_calls"] = list(message["tool_calls"])
+        # Parse arguments from JSON string to dict — some models (Qwen3.5)
+        # require dict for their chat template's `|items` filter.
+        tc_list = []
+        for tc in message["tool_calls"]:
+            tc = dict(tc)
+            fn = tc.get("function")
+            if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                try:
+                    fn["arguments"] = json.loads(fn["arguments"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            tc_list.append(tc)
+        normalized["tool_calls"] = tc_list
     if "tool_call_id" in message:
         normalized["tool_call_id"] = str(message["tool_call_id"])
+    if "name" in message:
+        normalized["name"] = str(message["name"])
     return normalized
 
 
@@ -216,6 +235,21 @@ def _build_multi_modal_trajectory_data(
     if video_data:
         multi_modal_data["videos"] = list(video_data)
     return multi_modal_data or None
+
+
+# vLLM/verl may return non-standard finish_reason values (e.g. "completed",
+# "aborted") that break OpenAI-compatible clients like litellm.  Map them here.
+_FINISH_REASON_MAP = {
+    "completed": "stop",
+    "aborted": "stop",
+    "error": "stop",
+}
+
+
+def _normalize_finish_reason(reason: str | None) -> str:
+    if reason is None:
+        return "stop"
+    return _FINISH_REASON_MAP.get(reason, reason)
 
 
 class _GatewayActor:
@@ -452,6 +486,40 @@ class _GatewayActor:
             )
         return ids[len(self._system_prompt):]
 
+    @staticmethod
+    def _fix_json_escapes(s: str) -> str:
+        """Escape bare backslashes that are not valid JSON escapes.
+
+        Models may produce shell commands like ``find . \\( -name \\"x\\" \\)``
+        where ``\\(`` and ``\\"`` are not valid JSON escape sequences, causing
+        ``json.loads`` to fail.  This adds the missing extra backslash.
+        """
+        import re as _re
+        return _re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', s)
+
+    def _parse_tool_call_json(self, raw: str) -> list[dict[str, Any]]:
+        """Try to parse one or more JSON tool calls from raw text.
+
+        Handles common model mistakes: invalid JSON escapes, leading/trailing
+        whitespace, etc.
+        """
+        results: list[dict[str, Any]] = []
+        # Try as-is first
+        try:
+            obj = json.loads(raw)
+            results.append(obj)
+            return results
+        except json.JSONDecodeError:
+            pass
+        # Fix invalid escapes and retry
+        try:
+            obj = json.loads(self._fix_json_escapes(raw))
+            results.append(obj)
+            return results
+        except json.JSONDecodeError:
+            pass
+        return results
+
     async def _decode_response(
         self, response_ids: list[int], *, tools: list[dict[str, Any]] | None = None,
         stop_reason: str | None = None,
@@ -463,7 +531,36 @@ class _GatewayActor:
             finish_reason: "tool_calls" when tool calls are present, else stop_reason or "stop".
         """
         if self._tool_parser is not None and tools:
-            content, function_calls = await self._tool_parser.extract_tool_calls(response_ids)
+            parsed_tools = [OpenAIFunctionToolSchema(**schema) for schema in tools]
+            content, function_calls = await self._tool_parser.extract_tool_calls(response_ids, parsed_tools)
+
+            # Fallback: if the parser found the tool_call tokens but failed to
+            # parse the JSON (e.g. due to invalid escapes in shell commands),
+            # try extracting the content between the start/end tokens ourselves.
+            if not function_calls:
+                start_tok = self._tool_parser.tool_call_start_token
+                end_tok = self._tool_parser.tool_call_end_token
+                raw_text = self._tokenizer.decode(response_ids, skip_special_tokens=False)
+                if start_tok in raw_text and end_tok in raw_text:
+                    import regex as _regex
+                    pattern = _regex.compile(
+                        _regex.escape(start_tok) + r'(.*?)' + _regex.escape(end_tok),
+                        _regex.DOTALL,
+                    )
+                    for match in pattern.findall(raw_text):
+                        for parsed in self._parse_tool_call_json(match.strip()):
+                            try:
+                                fc = FunctionCall(
+                                    name=parsed["name"],
+                                    arguments=json.dumps(parsed["arguments"], ensure_ascii=False),
+                                )
+                                function_calls.append(fc)
+                                # Reconstruct content as the text before the first tool call
+                                idx = raw_text.find(start_tok)
+                                content = raw_text[:idx]
+                            except (KeyError, TypeError):
+                                continue
+
             if function_calls:
                 tool_calls = [
                     {
@@ -562,13 +659,49 @@ class _GatewayActor:
                     allowed_request_sampling_param_keys=self._allowed_request_sampling_param_keys,
                 )
 
-            output = await self._backend.generate(
-                request_id=session_id,
-                prompt_ids=generation_context_ids,
-                sampling_params=sampling_params,
-                image_data=image_data,
-                video_data=video_data,
-            )
+            try:
+                output = await self._backend.generate(
+                    request_id=session_id,
+                    prompt_ids=generation_context_ids,
+                    sampling_params=sampling_params,
+                    image_data=image_data,
+                    video_data=video_data,
+                )
+            except Exception as generate_err:
+                # vLLM generation failed (e.g. prompt exceeds max_model_len).
+                # Save trajectories collected so far, then return a fallback
+                # response so the agent loop can exit gracefully.
+                logger.warning(
+                    "Generation failed for session %s: %s — saving %d prior trajectories",
+                    session_id, generate_err, len(session.trajectories),
+                )
+                async with session.request_lock:
+                    if materialized_trajectory is not None:
+                        session.trajectories.append(materialized_trajectory)
+                        session.next_trajectory_id = next_trajectory_id
+                    self._materialize_active_trajectory(session)
+                    self._touch_session(session)
+                return JSONResponse(
+                    {
+                        "id": f"chatcmpl-{uuid4().hex}",
+                        "object": "chat.completion",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": f"[generation error: {generate_err}]",
+                                },
+                                "finish_reason": _normalize_finish_reason("error"),
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": len(generation_context_ids),
+                            "completion_tokens": 0,
+                            "total_tokens": len(generation_context_ids),
+                        },
+                    }
+                )
 
             response_ids = list(output.token_ids)
             active_trajectory.response_ids.extend(response_ids)
@@ -578,6 +711,15 @@ class _GatewayActor:
 
             assistant_msg, finish_reason = await self._decode_response(
                 response_ids, tools=tools, stop_reason=output.stop_reason,
+            )
+            _content = assistant_msg.get("content", "")
+            _tc = assistant_msg.get("tool_calls")
+            print(
+                f"[GATEWAY] session={session_id[:16]}.. msgs={len(messages)} "
+                f"resp_tokens={len(response_ids)} finish={finish_reason} "
+                f"content={repr(_content[:120]) if _content else ''}"
+                + (f" tool_calls={[_tc_i['function']['name'] for _tc_i in _tc]}" if _tc else ""),
+                flush=True,
             )
             async with session.request_lock:
                 if session.phase != SessionPhase.ACTIVE:
@@ -602,7 +744,7 @@ class _GatewayActor:
                             {
                                 "index": 0,
                                 "message": assistant_msg,
-                                "finish_reason": finish_reason,
+                                "finish_reason": _normalize_finish_reason(finish_reason),
                             }
                         ],
                         "usage": {

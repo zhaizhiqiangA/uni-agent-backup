@@ -70,15 +70,24 @@ def compute_position_ids(
     if processor is None:
         return compute_position_id_with_mask(attention_mask)
 
+    has_visual_input = (
+        multi_modal_inputs.get("image_grid_thw") is not None
+        or multi_modal_inputs.get("video_grid_thw") is not None
+    )
+    if not has_visual_input:
+        return compute_position_id_with_mask(attention_mask)
+
     multi_modal_kwargs = {
         "image_grid_thw": multi_modal_inputs.get("image_grid_thw"),
         "video_grid_thw": multi_modal_inputs.get("video_grid_thw"),
     }
+
+    # Always provide mm_token_type_ids for Qwen3VL compatibility.
+    mm_token_type_ids = torch.zeros_like(input_ids, dtype=torch.int32)
     if multi_modal_inputs.get("mm_token_type_ids") is not None:
-        mm_token_type_ids = torch.zeros_like(input_ids)
         mm_token_type_ids[0][input_ids[0] == processor.image_token_id] = 1
         mm_token_type_ids[0][input_ids[0] == processor.video_token_id] = 2
-        multi_modal_kwargs["mm_token_type_ids"] = mm_token_type_ids
+    multi_modal_kwargs["mm_token_type_ids"] = mm_token_type_ids
 
     vision_position_ids, _ = processor.get_rope_index(
         input_ids=input_ids,

@@ -63,6 +63,10 @@ class GatewayServingRuntime:
         gateway_manager = self._require_session_runtime()
         return await gateway_manager.finalize_session(session_id=session_id)
 
+    async def complete_session(self, session_id: str) -> None:
+        gateway_manager = self._require_session_runtime()
+        await gateway_manager.complete_session(session_id=session_id)
+
     async def abort_session(self, session_id: str) -> None:
         gateway_manager = self._require_session_runtime()
         await gateway_manager.abort_session(session_id=session_id)
