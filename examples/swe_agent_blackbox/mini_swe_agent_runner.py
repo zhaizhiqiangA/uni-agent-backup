@@ -30,29 +30,13 @@ _SWEBENCH_CONFIG = get_config_from_spec(str(builtin_config_dir / "benchmarks" / 
 
 
 # =====================================================================
-# Agent config loading (reused from uniagent_swe_agent_runner)
-# =====================================================================
-
-
-def load_agent_config(path: str) -> dict[str, Any]:
-    """Load agent config from a YAML file."""
-    import yaml
-
-    with open(os.path.expanduser(path)) as f:
-        configs = yaml.safe_load(f)
-    if isinstance(configs, list):
-        return configs[0] if configs else {}
-    return configs or {}
-
-
-# =====================================================================
 # DockerEnvForReward: adapts DockerEnvironment for reward_fn
 # =====================================================================
 
 
 class DockerEnvForReward:
-    """Wraps a mini-swe-agent DockerEnvironment to provide the async interface
-    that reward_fn expects (communicate / write_file / close).
+    """Adapts mini-swe-agent's sync DockerEnvironment to the async interface
+    (communicate / write_file / read_file / close) that reward_fn expects.
     """
 
     def __init__(self, docker_env: DockerEnvironment):
@@ -78,45 +62,16 @@ class DockerEnvForReward:
 
     async def write_file(self, path: str | Path, content: str) -> None:
         encoded = base64.b64encode(content.encode()).decode()
-        cmd = f"echo {encoded} | base64 -d > {path}"
-        await self.communicate(cmd, check="raise", error_msg=f"Failed to write {path}")
+        await self.communicate(
+            f"echo {encoded} | base64 -d > {path}",
+            check="raise", error_msg=f"Failed to write {path}",
+        )
 
     async def read_file(self, path: str | Path, **_) -> str:
-        cmd = f"cat {path}"
-        return await self.communicate(cmd)
+        return await self.communicate(f"cat {path}")
 
     async def close(self) -> None:
         await asyncio.to_thread(self._env.cleanup)
-
-    async def run_action(self, action_cmd: str, action_timeout: int) -> str:
-        return await self.communicate(action_cmd, timeout=action_timeout)
-
-
-# =====================================================================
-# Helpers
-# =====================================================================
-
-
-def _extract_task(raw_prompt) -> str:
-    """Extract task text from raw_prompt (list of messages or string)."""
-    if isinstance(raw_prompt, str):
-        return raw_prompt
-    if isinstance(raw_prompt, list):
-        for msg in raw_prompt:
-            if isinstance(msg, dict) and msg.get("role") == "user":
-                content = msg.get("content", "")
-                return content if isinstance(content, str) else str(content)
-        # Fallback: concatenate all text content
-        parts = []
-        for msg in raw_prompt:
-            if isinstance(msg, dict):
-                c = msg.get("content", "")
-                if c:
-                    parts.append(str(c))
-            elif isinstance(msg, str):
-                parts.append(msg)
-        return "\n".join(parts)
-    return str(raw_prompt)
 
 
 # =====================================================================
@@ -135,8 +90,11 @@ async def agent_runner(
     tools_kwargs = tools_kwargs or {}
     print(f"[AGENT] mini_swe_agent_runner called, sample_index={sample_index}", flush=True)
 
-    # 1. Extract task text
-    task = _extract_task(raw_prompt)
+    # 1. Extract task text from raw_prompt message list
+    task = raw_prompt if isinstance(raw_prompt, str) else next(
+        (m["content"] for m in raw_prompt if isinstance(m, dict) and m.get("role") == "user"),
+        str(raw_prompt),
+    )
     print(f"[AGENT] task extracted, {len(task)} chars", flush=True)
 
     # 2. Create DockerEnvironment (using mini-swe-agent swebench config)
